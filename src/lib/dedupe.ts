@@ -59,13 +59,17 @@ export function sameLink(a: string, b: string): boolean {
   return key !== null && key === linkKey(b)
 }
 
-/** Запись-дубль среди items: без корзины, без excludeId; сначала не архивные, затем самая новая по createdAt. */
+/**
+ * Запись-дубль среди items: без корзины (status 'archive' с 0.2.5 и прежняя deletedAt), без excludeId; самая новая
+ * по createdAt. Корзина не держит ссылку: удалённую страницу можно сохранить снова (иначе расширение и ящик телефона
+ * отвечали бы «уже сохранено», а автоочистка затем стирала единственную копию).
+ */
 export function findDuplicateLinkIn(items: readonly Item[], url: string, excludeId?: string): Item | undefined {
   const key = linkKey(url)
   if (key === null) return undefined
   let best: Item | undefined
   for (const item of items) {
-    if (item.type !== 'link' || !item.url || item.deletedAt !== undefined || item.id === excludeId) continue
+    if (item.type !== 'link' || !item.url || item.deletedAt !== undefined || item.status === 'archive' || item.id === excludeId) continue
     if (linkKey(item.url) !== key) continue
     if (!best || isBetterDuplicate(item, best)) best = item
   }

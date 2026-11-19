@@ -17,7 +17,7 @@ import {
   type BackupData,
   type ImportReport,
 } from '@/lib/exportImport'
-import { restoreFromTrash } from '@/db/repo'
+import { unarchive } from '@/db/repo'
 import { getSettings } from '@/db/settings'
 import { snapToGrid } from '@/lib/graphLayout'
 import { MAX_OCR_TEXT } from '@/lib/normalize'
@@ -177,8 +177,10 @@ describe('exportBackup / importBackup: полный цикл', () => {
       url: 'https://example.com/a',
       linkMeta: { status: 'ok', title: 'Пример', fetchedAt: 1_500 },
       links: ['img'],
+      // корзина (с 0.2.5 — бывший архив): отметка archivedAt переносится как есть
       status: 'archive',
       prevStatus: 'library',
+      archivedAt: Date.now() - DAY,
       ai: { summary: 'кратко', suggestedTags: ['x'], model: 'm', generatedAt: 5 },
     })
     const stored: StoredFile = {
@@ -219,7 +221,7 @@ describe('exportBackup / importBackup: полный цикл', () => {
 
     await reset()
     const report = await importBackup(blob, 'replace')
-    expect(report).toEqual({ items: 2, files: 1, categories: 1, skipped: 0, positions: 0, searches: 0, trashed: 0 })
+    expect(report).toEqual({ items: 2, files: 1, categories: 1, skipped: 0, positions: 0, searches: 0, trashed: 1 })
 
     // Картинка без распознанного текста пришла импортом: авто её не отправляет (ocrAutoSkipAt).
     expect(await db.items.get('img')).toEqual({ ...image, ocrAutoSkipAt: expect.any(Number) })
@@ -752,9 +754,15 @@ describe('валидация и починка', () => {
 
 describe('версия 2: корзина, распознанный текст, положения, поиски', () => {
   it('полный цикл возвращает корзину, ocrText/ocrAt, положения и сохранённые поиски', async () => {
-    // Срок корзины не истёк: отметка удаления переносится точно.
-    const deletedAt = Date.now() - 2 * DAY
-    const trashed = makeItem('trashed', { status: 'library', links: ['scan'], updatedAt: 2_000, deletedAt })
+    // Срок корзины не истёк: отметка переносится точно.
+    const archivedAt = Date.now() - 2 * DAY
+    const trashed = makeItem('trashed', {
+      status: 'archive',
+      prevStatus: 'library',
+      links: ['scan'],
+      updatedAt: 2_000,
+      archivedAt,
+    })
     const scan = makeItem('scan', {
       type: 'image',
       links: ['trashed'],
@@ -795,8 +803,9 @@ describe('версия 2: корзина, распознанный текст, �
     expect(await db.items.get('trashed')).toEqual(trashed)
     expect(await db.items.get('scan')).toEqual(scan)
     expect(await db.items.get('tried')).toEqual(tried)
-    // Корзина находится по индексу, связь с записью в корзине цела в обе стороны.
-    expect(await db.items.where('deletedAt').above(0).primaryKeys()).toEqual(['trashed'])
+    // Корзина находится по индексу статуса, связь с записью в корзине цела в обе стороны.
+    expect(await db.items.where('status').equals('archive').primaryKeys()).toEqual(['trashed'])
+    expect(await db.items.where('deletedAt').above(0).count()).toBe(0)
     expect(await db.positions.toArray()).toEqual([
       { id: 'scan', x: 96, y: 0 },
       { id: 'trashed', x: -120, y: 48 },
@@ -1125,7 +1134,7 @@ describe('версия 2: корзина, распознанный текст, �
   })
 
   it('починка целостности удаляет положения без записей, положение записи в корзине остаётся', async () => {
-    await db.items.bulkPut([makeItem('keep'), makeItem('in-trash', { deletedAt: 2_000 })])
+    await db.items.bulkPut([makeItem('keep'), makeItem('in-trash', { status: 'archive', archivedAt: 2_000 })])
     await db.positions.bulkPut([
       { id: 'keep', x: 1, y: 1 },
       { id: 'in-trash', x: 2, y: 2 },
@@ -1135,15 +1144,36 @@ describe('версия 2: корзина, распознанный текст, �
     expect((await db.positions.toCollection().primaryKeys()).sort()).toEqual(['in-trash', 'keep'])
   })
 
-  it('sanitizeItem: deletedAt, ocrText, ocrAt и source', () => {
+  it('sanitizeItem: archivedAt и прежняя корзина (deletedAt), ocrText, ocrAt и source', () => {
     const now = 1_000_000_000
     const day = 86_400_000
     const clean = (patch: Record<string, unknown>) => sanitizeItem({ ...makeItem('x'), ...patch }, now)!
 
-    expect(clean({ deletedAt: 5_000 }).deletedAt).toBe(5_000)
+    // прежняя корзина переводится в нынешнюю: статус archive, откуда пришла — prevStatus, срок — от удаления
+    const legacy = clean({ status: 'library', deletedAt: 5_000 })
+    expect(legacy).toMatchObject({ status: 'archive', prevStatus: 'library', archivedAt: 5_000 })
+    expect(Object.hasOwn(legacy, 'deletedAt')).toBe(false)
+    // удалённая из архива — prevStatus архива сохраняется
+    expect(clean({ status: 'archive', prevStatus: 'inbox', deletedAt: 5_000 })).toMatchObject({
+      status: 'archive',
+      prevStatus: 'inbox',
+      archivedAt: 5_000,
+    })
+    // испорченная отметка удаления отбрасывается: запись приходит не в корзину
     for (const bad of [9e15, -1, 0, '5000', null, now + 2 * day, Number.POSITIVE_INFINITY]) {
-      expect(Object.hasOwn(clean({ deletedAt: bad }), 'deletedAt'), String(bad)).toBe(false)
+      const it = clean({ deletedAt: bad })
+      expect(Object.hasOwn(it, 'deletedAt'), String(bad)).toBe(false)
+      expect(it.status, String(bad)).toBe('inbox')
+      expect(Object.hasOwn(it, 'archivedAt'), String(bad)).toBe(false)
     }
+
+    // нынешняя корзина: archivedAt переносится; нет или испорчена — отметка «сейчас»
+    expect(clean({ status: 'archive', archivedAt: 6_000 }).archivedAt).toBe(6_000)
+    for (const bad of [undefined, 9e15, -1, 0, '6000', null, now + 2 * day]) {
+      expect(clean({ status: 'archive', archivedAt: bad }).archivedAt, String(bad)).toBe(now)
+    }
+    // вне корзины archivedAt не остаётся
+    expect(Object.hasOwn(clean({ status: 'library', archivedAt: 6_000 }), 'archivedAt')).toBe(false)
 
     expect(clean({ ocrText: 'стр. 1\r\nстр.\u0000 2\u0007' }).ocrText).toBe('стр. 1\nстр. 2')
     for (const empty of ['', '  \n\t ', 5, null, ['текст']]) {
@@ -1163,7 +1193,9 @@ describe('версия 2: корзина, распознанный текст, �
 
     // Запись прежнего формата новых полей не получает.
     const old = clean({})
-    for (const key of ['deletedAt', 'ocrText', 'ocrAt', 'ocrVisionAt']) expect(Object.hasOwn(old, key), key).toBe(false)
+    for (const key of ['deletedAt', 'archivedAt', 'ocrText', 'ocrAt', 'ocrVisionAt']) {
+      expect(Object.hasOwn(old, key), key).toBe(false)
+    }
   })
 
   it('sanitizeItem: ocrVisionAt — только у записи с вложением и только допустимая дата', () => {
@@ -1295,8 +1327,11 @@ describe('версия 2: корзина, распознанный текст, �
         await importBackup(backupBlob(copy), mode)
 
         expect((await db.items.get('pic'))!.ocrAutoSkipAt, mode).toBeTypeOf('number')
-        await restoreFromTrash('pic')
+        // запись прежней корзины из копии пришла в нынешнюю; восстановление — unarchive
+        expect((await db.items.get('pic'))!.status, mode).toBe('archive')
+        await unarchive('pic')
         const pic = (await db.items.get('pic'))!
+        expect(pic.status, mode).toBe('inbox')
         expect(pic.deletedAt, mode).toBeUndefined()
         expect(isVisionBacklog(pic, SINCE), mode).toBe(false)
         expect(needsVision(pic), mode).toBe(true)
@@ -1367,7 +1402,7 @@ describe('версия 2: корзина, распознанный текст, �
     })
   })
 
-  it('deletedAt вне диапазона дат отбрасывается: запись приходит не в корзину', async () => {
+  it('старая копия: deletedAt вне диапазона дат отбрасывается — запись приходит не в корзину', async () => {
     const deletedAt = Date.now() - 3 * DAY
     await importBackup(
       backupBlob(
@@ -1383,26 +1418,31 @@ describe('версия 2: корзина, распознанный текст, �
       'replace',
     )
     for (const id of ['huge', 'neg', 'future']) {
-      expect(Object.hasOwn((await db.items.get(id))!, 'deletedAt'), id).toBe(false)
+      const it = (await db.items.get(id))!
+      expect(Object.hasOwn(it, 'deletedAt'), id).toBe(false)
+      expect(it.status, id).toBe('inbox')
     }
-    expect((await db.items.get('ok'))?.deletedAt).toBe(deletedAt)
-    expect(await db.items.where('deletedAt').above(0).primaryKeys()).toEqual(['ok'])
+    // годная отметка — в нынешнюю корзину, срок от удаления
+    expect(await db.items.get('ok')).toMatchObject({ status: 'archive', prevStatus: 'inbox', archivedAt: deletedAt })
+    expect(await db.items.where('status').equals('archive').primaryKeys()).toEqual(['ok'])
+    expect(await db.items.where('deletedAt').above(0).count()).toBe(0)
   })
 
-  it('merge: deletedAt приходит вместе с победившей версией записи', async () => {
+  it('merge: корзина (и deletedAt старой копии) приходит вместе с победившей версией записи', async () => {
     const deletedAt = Date.now() - DAY
     await db.items.bulkPut([
       makeItem('a', { updatedAt: 100 }),
       makeItem('b', { updatedAt: 500 }),
-      makeItem('c', { updatedAt: 100, deletedAt: 700 }),
+      makeItem('c', { updatedAt: 100, status: 'archive', archivedAt: 700 }),
     ])
     const report = await importBackup(
       backupBlob(
         backup({
           items: [
+            // старая копия: прежняя корзина
             makeItem('a', { updatedAt: 200, deletedAt }),
             // при равном updatedAt остаётся локальная — вне корзины
-            makeItem('b', { updatedAt: 500, deletedAt }),
+            makeItem('b', { updatedAt: 500, status: 'archive', archivedAt: deletedAt }),
             makeItem('c', { updatedAt: 300 }),
           ],
         }),
@@ -1411,9 +1451,10 @@ describe('версия 2: корзина, распознанный текст, �
     )
     // В корзину пришла только записанная «a»: «b» из копии не записана, «c» записана вне корзины.
     expect(report).toEqual(rep({ items: 2, skipped: 1, trashed: 1 }))
-    expect((await db.items.get('a'))?.deletedAt).toBe(deletedAt)
-    expect(Object.hasOwn((await db.items.get('b'))!, 'deletedAt')).toBe(false)
-    expect(Object.hasOwn((await db.items.get('c'))!, 'deletedAt')).toBe(false)
+    expect(await db.items.get('a')).toMatchObject({ status: 'archive', archivedAt: deletedAt })
+    expect(Object.hasOwn((await db.items.get('a'))!, 'deletedAt')).toBe(false)
+    expect(await db.items.get('b')).toEqual(makeItem('b', { updatedAt: 500 }))
+    expect(await db.items.get('c')).toEqual(makeItem('c', { updatedAt: 300 }))
   })
 
   describe('корзина из копии и автоочистка', () => {
@@ -1422,7 +1463,10 @@ describe('версия 2: корзина, распознанный текст, �
     for (const mode of ['merge', 'replace'] as const) {
       it(`${mode}: запись, просроченная к моменту импорта, не стирается первой же автоочисткой`, async () => {
         await db.meta.put({ key: 'trashDays', value: 30 })
-        await db.items.bulkPut([makeItem('live'), makeItem('gone', { status: 'library', deletedAt: Date.now() - 31 * DAY })])
+        await db.items.bulkPut([
+          makeItem('live'),
+          makeItem('gone', { status: 'archive', prevStatus: 'library', archivedAt: Date.now() - 31 * DAY }),
+        ])
         const { blob } = await readExport()
         // Автоочистка стёрла запись — копию импортируют, чтобы её вернуть.
         expect(await cleanupTrash()).toBe(1)
@@ -1433,10 +1477,10 @@ describe('версия 2: корзина, распознанный текст, �
         const after = Date.now()
 
         const back = (await db.items.get('gone'))!
-        expect(back.deletedAt).toBeGreaterThanOrEqual(before - (30 * DAY - grace))
-        expect(back.deletedAt).toBeLessThanOrEqual(after - (30 * DAY - grace))
+        expect(back.archivedAt).toBeGreaterThanOrEqual(before - (30 * DAY - grace))
+        expect(back.archivedAt).toBeLessThanOrEqual(after - (30 * DAY - grace))
         expect(await cleanupTrash()).toBe(0)
-        expect(await db.items.where('deletedAt').above(0).primaryKeys()).toEqual(['gone'])
+        expect(await db.items.where('status').equals('archive').primaryKeys()).toEqual(['gone'])
         // Отсрочка — ровно IMPORTED_TRASH_GRACE_DAYS: после неё автоочистка работает как обычно.
         expect(await cleanupTrash(after + grace - DAY)).toBe(0)
         expect(await cleanupTrash(after + grace)).toBe(1)
@@ -1450,14 +1494,18 @@ describe('версия 2: корзина, распознанный текст, �
       await importBackup(
         backupBlob(
           backup({
-            items: [makeItem('recent', { deletedAt: recent }), makeItem('older', { deletedAt: older })],
+            items: [
+              makeItem('recent', { status: 'archive', archivedAt: recent }),
+              // старая копия: срок прежней корзины переносится так же
+              makeItem('older', { deletedAt: older }),
+            ],
             settings: { trashDays: 30 },
           }),
         ),
         'replace',
       )
-      expect((await db.items.get('recent'))?.deletedAt).toBe(recent)
-      expect((await db.items.get('older'))?.deletedAt).toBe(older)
+      expect((await db.items.get('recent'))?.archivedAt).toBe(recent)
+      expect((await db.items.get('older'))?.archivedAt).toBe(older)
     })
 
     it('срок короче отсрочки: запись получает весь срок', async () => {
@@ -1466,7 +1514,7 @@ describe('версия 2: корзина, распознанный текст, �
         backupBlob(backup({ items: [makeItem('t', { deletedAt: 5_000 })], settings: { trashDays: 3 } })),
         'replace',
       )
-      const at = (await db.items.get('t'))!.deletedAt!
+      const at = (await db.items.get('t'))!.archivedAt!
       expect(at).toBeGreaterThanOrEqual(before)
       expect(at).toBeLessThanOrEqual(Date.now())
       expect(await cleanupTrash(at + 3 * DAY - 1)).toBe(0)
@@ -1479,33 +1527,40 @@ describe('версия 2: корзина, распознанный текст, �
       await db.meta.put({ key: 'trashDays', value: 60 })
       let now = Date.now()
       await importBackup(backupBlob(backup({ items: [old], settings: { trashDays: 10 } })), 'replace')
-      expect((await db.items.get('t'))!.deletedAt!).toBeLessThanOrEqual(floorFor(10, Date.now()))
-      expect((await db.items.get('t'))!.deletedAt!).toBeGreaterThanOrEqual(floorFor(10, now))
+      expect((await db.items.get('t'))!.archivedAt!).toBeLessThanOrEqual(floorFor(10, Date.now()))
+      expect((await db.items.get('t'))!.archivedAt!).toBeGreaterThanOrEqual(floorFor(10, now))
 
       await db.meta.put({ key: 'trashDays', value: 60 })
       now = Date.now()
       await importBackup(backupBlob(backup({ items: [old] })), 'replace')
-      expect((await db.items.get('t'))!.deletedAt!).toBeGreaterThanOrEqual(floorFor(60, now))
-      expect((await db.items.get('t'))!.deletedAt!).toBeLessThanOrEqual(floorFor(60, Date.now()))
+      expect((await db.items.get('t'))!.archivedAt!).toBeGreaterThanOrEqual(floorFor(60, now))
+      expect((await db.items.get('t'))!.archivedAt!).toBeLessThanOrEqual(floorFor(60, Date.now()))
 
       await reset()
       await db.meta.put({ key: 'trashDays', value: 60 })
       now = Date.now()
       await importBackup(backupBlob(backup({ items: [old], settings: { trashDays: 10 } })), 'merge')
-      expect((await db.items.get('t'))!.deletedAt!).toBeGreaterThanOrEqual(floorFor(60, now))
-      expect((await db.items.get('t'))!.deletedAt!).toBeLessThanOrEqual(floorFor(60, Date.now()))
+      expect((await db.items.get('t'))!.archivedAt!).toBeGreaterThanOrEqual(floorFor(60, now))
+      expect((await db.items.get('t'))!.archivedAt!).toBeLessThanOrEqual(floorFor(60, Date.now()))
     })
 
     it('автоочистка выключена (trashDays = 0): отметки не трогаются', async () => {
       await db.meta.put({ key: 'trashDays', value: 0 })
-      await importBackup(backupBlob(backup({ items: [makeItem('t', { deletedAt: 5_000 })] })), 'merge')
-      expect((await db.items.get('t'))?.deletedAt).toBe(5_000)
+      await importBackup(
+        backupBlob(backup({ items: [makeItem('t', { deletedAt: 5_000 }), makeItem('u', { status: 'archive', archivedAt: 6_000 })] })),
+        'merge',
+      )
+      expect(await db.items.get('t')).toMatchObject({ status: 'archive', archivedAt: 5_000 })
+      expect((await db.items.get('u'))?.archivedAt).toBe(6_000)
     })
 
     it('merge: локальная запись в корзине, оставшаяся победителем, не трогается', async () => {
-      await db.items.put(makeItem('t', { updatedAt: 900, deletedAt: 5_000 }))
-      await importBackup(backupBlob(backup({ items: [makeItem('t', { updatedAt: 100, deletedAt: 6_000 })] })), 'merge')
-      expect((await db.items.get('t'))?.deletedAt).toBe(5_000)
+      await db.items.put(makeItem('t', { updatedAt: 900, status: 'archive', archivedAt: 5_000 }))
+      await importBackup(
+        backupBlob(backup({ items: [makeItem('t', { updatedAt: 100, status: 'archive', archivedAt: 6_000 })] })),
+        'merge',
+      )
+      expect((await db.items.get('t'))?.archivedAt).toBe(5_000)
     })
   })
 
@@ -1704,12 +1759,21 @@ describe('копия прежнего формата (версия 1)', () => {
     await db.positions.put({ id: 'old', x: 1, y: 1 })
     await db.searches.put(makeSearch('old-s', 'Старый', 'tag:old'))
 
-    expect(await importBackup(v1Blob(), 'replace')).toEqual(rep({ items: 2, files: 1, categories: 1 }))
+    const before = Date.now()
+    // архив старой копии — теперь корзина
+    expect(await importBackup(v1Blob(), 'replace')).toEqual(rep({ items: 2, files: 1, categories: 1, trashed: 1 }))
+    const after = Date.now()
 
     // Картинка без распознанного текста пришла импортом: авто её не отправляет (ocrAutoSkipAt).
+    // Архив без отметки получил её при импорте: срок автоочистки пошёл с этого момента.
     expect(await db.items.toArray()).toEqual(
-      V1_COPY.items.map((it) => (it.id === 'img' ? { ...it, ocrAutoSkipAt: expect.any(Number) } : it)),
+      V1_COPY.items.map((it) =>
+        it.id === 'img' ? { ...it, ocrAutoSkipAt: expect.any(Number) } : { ...it, archivedAt: expect.any(Number) },
+      ),
     )
+    const archivedAt = (await db.items.get('note'))!.archivedAt!
+    expect(archivedAt).toBeGreaterThanOrEqual(before)
+    expect(archivedAt).toBeLessThanOrEqual(after)
     expect(await db.categories.toArray()).toEqual(V1_COPY.categories)
     const file = (await db.files.get('file-1'))!
     expect(file).toMatchObject({ itemId: 'img', name: 'photo.png', mimeType: 'image/png', size: 5, createdAt: 1_000 })
@@ -1730,7 +1794,7 @@ describe('копия прежнего формата (версия 1)', () => {
     await db.categories.put(V1_COPY.categories[0] as Category)
     await db.items.bulkPut([
       makeItem('img', { title: 'локальная', categoryId: 'cat-1', updatedAt: 100 }),
-      makeItem('in-trash', { deletedAt: 2_000 }),
+      makeItem('in-trash', { status: 'archive', archivedAt: 2_000 }),
     ])
     await db.positions.bulkPut([
       { id: 'img', x: 40, y: -40 },
@@ -1738,11 +1802,11 @@ describe('копия прежнего формата (версия 1)', () => {
     ])
     await db.searches.put(localSearch)
 
-    expect(await importBackup(v1Blob(), 'merge')).toEqual(rep({ items: 2, files: 1, skipped: 1 }))
+    expect(await importBackup(v1Blob(), 'merge')).toEqual(rep({ items: 2, files: 1, skipped: 1, trashed: 1 }))
 
     expect(await db.items.get('img')).toEqual(V1_COPY.items[0])
-    expect(await db.items.get('note')).toEqual(V1_COPY.items[1])
-    expect((await db.items.get('in-trash'))?.deletedAt).toBe(2_000)
+    expect(await db.items.get('note')).toEqual({ ...V1_COPY.items[1], archivedAt: expect.any(Number) })
+    expect((await db.items.get('in-trash'))?.archivedAt).toBe(2_000)
     expect(await db.positions.toArray()).toEqual([
       { id: 'img', x: 40, y: -40 },
       { id: 'in-trash', x: 8, y: 8 },
@@ -1754,7 +1818,10 @@ describe('копия прежнего формата (версия 1)', () => {
     await importBackup(v1Blob(), 'replace')
     const { data } = await readExport()
     expect(data.version).toBe(BACKUP_VERSION)
-    expect(data.items).toEqual(V1_COPY.items)
+    // архив старой копии выгружается уже корзиной — с отметкой archivedAt
+    expect(data.items).toEqual(
+      V1_COPY.items.map((it) => (it.status === 'archive' ? { ...it, archivedAt: expect.any(Number) } : it)),
+    )
     expect(data.categories).toEqual(V1_COPY.categories)
     expect(data.files).toEqual(V1_COPY.files)
     expect(data.settings).toEqual(V1_COPY.settings)

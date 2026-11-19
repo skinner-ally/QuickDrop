@@ -267,10 +267,12 @@ async function runLayer(p: Pipeline): Promise<LayerResult> {
       // Отметка «пробовали, текста нет» не даёт фоновому обходу разбирать скан снова. Прежний текст
       // не затирается, если дальше пойдёт распознавание: новый результат ещё не получен.
       const keep = p.vision && !!item.ocrText
+      if (!(await sameFile(item.id, item.fileId))) return done(skipped())
       if (!keep && !(await setOcrText(item.id, ''))) return done(skipped())
       return done({ status: 'empty', via: 'text-layer' }, true)
     }
 
+    if (!(await sameFile(item.id, item.fileId))) return done(skipped())
     if (!(await setOcrText(item.id, result.text))) return done(skipped())
     const outcome: OcrOutcome = { status: 'ok', via: 'text-layer' }
     if (result.readPages < result.pages) outcome.pages = { read: result.readPages, total: result.pages }
@@ -283,7 +285,16 @@ async function runLayer(p: Pipeline): Promise<LayerResult> {
 
 /** Отметка «пробовали, текста нет». Уже извлечённый текст (повтор с force) не затирается. */
 async function markUnreadable(item: Item): Promise<void> {
-  if (item.ocrAt === undefined && !item.ocrText) await setOcrText(item.id, '')
+  if (item.ocrAt === undefined && !item.ocrText && (await sameFile(item.id, item.fileId))) await setOcrText(item.id, '')
+}
+
+/**
+ * Вложение записи всё то же: пока шла задача, файл могли заменить или убрать (repo.replaceItemFile/removeItemFile) —
+ * тогда текст прежнего файла в запись не пишется.
+ */
+async function sameFile(id: string, fileId: string | undefined): Promise<boolean> {
+  const current = await getItem(id)
+  return !!current && current.fileId === fileId
 }
 
 // ───────────────────────── очередь зрения ─────────────────────────
@@ -632,6 +643,7 @@ async function recognize(p: Pipeline, kind: OcrKind): Promise<OcrOutcome> {
     if (signal.aborted) throw ABORTED
     const clean = cleanOcrText(text)
     if (text.length > MAX_OCR_TEXT) truncated = true
+    if (!(await sameFile(p.id, ready.item.fileId))) return skipped()
     if (!(await setVisionText(p.id, clean))) return skipped()
     const outcome: OcrOutcome = { status: clean ? 'ok' : 'empty', via: 'vision' }
     if (pages) outcome.pages = pages

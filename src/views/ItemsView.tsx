@@ -10,7 +10,9 @@ import type { ItemFilter } from '@/types'
 
 export interface ItemsViewProps {
   title: string
-  subtitle?: string
+  subtitle?: ReactNode
+  /** Кнопки справа от заголовка (например, «Очистить корзину»). */
+  actions?: ReactNode
   /** Фильтр раздела (статус и т.п.). */
   base: ItemFilter
   variant: 'inbox' | 'library' | 'favorites' | 'archive'
@@ -19,14 +21,14 @@ export interface ItemsViewProps {
 }
 
 const KEY_HINT: Record<ItemsViewProps['variant'], string> = {
-  inbox: 'J/K — выбор · E — в базу знаний · F — избранное · A — архив',
-  library: 'J/K — выбор · Enter — открыть · F — избранное · A — архив',
-  favorites: 'J/K — выбор · Enter — открыть · F — избранное · A — архив',
-  archive: 'J/K — выбор · Enter — открыть · E — вернуть · Del — в корзину',
+  inbox: 'J/K — выбор · E — в базу знаний · F — избранное · Del — в корзину',
+  library: 'J/K — выбор · Enter — открыть · F — избранное · Del — в корзину',
+  favorites: 'J/K — выбор · Enter — открыть · F — избранное · Del — в корзину',
+  archive: 'J/K — выбор · Enter — открыть · E — восстановить · Del — удалить навсегда',
 }
 
 /** Общая основа разделов: заголовок, счётчик, панель фильтров и список. */
-export function ItemsView({ title, subtitle, base, variant, emptyState }: ItemsViewProps) {
+export function ItemsView({ title, subtitle, actions, base, variant, emptyState }: ItemsViewProps) {
   const { hits, total, loading } = useVisibleItems(base)
   const layout = useUi((s) => s.layout)
   const query = useUi((s) => s.query)
@@ -72,7 +74,8 @@ export function ItemsView({ title, subtitle, base, variant, emptyState }: ItemsV
       aria-label={title}
       className="flex min-h-0 flex-1 flex-col gap-3 px-4 pt-4 pb-[calc(6rem+env(safe-area-inset-bottom))] md:px-6 pixel:gap-2.5 pixel:px-2.5 pixel:pt-2.5 pixel:md:px-2.5"
     >
-      <header className="flex flex-col gap-0.5">
+      <header className="flex flex-wrap items-start gap-x-3 gap-y-2">
+        <div className="flex min-w-0 flex-1 basis-64 flex-col gap-0.5">
         <div className="flex items-baseline gap-2">
           <h1 className="font-heading text-lg font-semibold tracking-tight pixel:text-2xl pixel:tracking-normal">{title}</h1>
           {!loading && total > 0 && (
@@ -84,7 +87,9 @@ export function ItemsView({ title, subtitle, base, variant, emptyState }: ItemsV
             {KEY_HINT[variant]}
           </span>
         </div>
-        {subtitle && <p className="text-2sm text-muted-foreground">{subtitle}</p>}
+        {subtitle && <div className="text-2sm text-muted-foreground">{subtitle}</div>}
+        </div>
+        {actions}
       </header>
 
       <FilterBar />

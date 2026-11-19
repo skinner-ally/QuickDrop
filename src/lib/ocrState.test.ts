@@ -206,3 +206,10 @@ describe('состояние сеанса', () => {
     off()
   })
 })
+
+describe('автораспознавание и корзина', () => {
+  it('запись в корзине (status archive) в авто не попадает, вне корзины — попадает', () => {
+    expect(isVisionBacklog(image({ status: 'library' }), 500)).toBe(true)
+    expect(isVisionBacklog(image({ status: 'archive' }), 500)).toBe(false)
+  })
+})

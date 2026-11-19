@@ -622,14 +622,16 @@ function fakePdf(total: number, count = Math.min(total, 5)) {
 // при подменённых setTimeout/Date; между шагами времени ей даётся отработать.
 const realImmediate = globalThis.setImmediate
 const macrotask = () => new Promise<void>((resolve) => realImmediate(() => resolve()))
-async function flush(rounds = 20): Promise<void> {
+// Число оборотов — с запасом: getSettings читает все ключи настроек одним bulkGet, и каждая новая настройка
+// удлиняет ответ базы. Запас впритык ломал тесты на фейковых часах при добавлении настроек.
+async function flush(rounds = 40): Promise<void> {
   for (let i = 0; i < rounds; i++) await macrotask()
 }
 const useFakeClock = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
 async function advance(ms: number, step = 500): Promise<void> {
   for (let t = 0; t < ms; t += step) {
     await vi.advanceTimersByTimeAsync(Math.min(step, ms - t))
-    await flush(5)
+    await flush(15)
   }
   await flush()
 }
@@ -642,7 +644,7 @@ async function settle<T>(promises: Array<Promise<T>>, maxMs = 10 * 60_000): Prom
   })
   for (let t = 0; !done && t < maxMs; t += 500) {
     await vi.advanceTimersByTimeAsync(500)
-    await flush(10)
+    await flush(30)
   }
   return all
 }

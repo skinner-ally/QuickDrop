@@ -23,6 +23,7 @@ import { revealDecision, type RevealMemo } from '@/lib/graph/interaction'
 import { computeGraphMatch } from '@/lib/graph/match'
 import { buildGraphScene } from '@/lib/graph/scene'
 import type { GraphScene } from '@/lib/graph/types'
+import { isInTrash } from '@/lib/archiveTrash'
 import { useGraph } from '@/store/graph'
 import { useUi } from '@/store/ui'
 import type { Category, GraphPoint, Item } from '@/types'
@@ -300,12 +301,12 @@ export function GraphView() {
     if (g.cursorId !== selectedId) g.setCursor(selectedId)
   }, [selectedId, scene])
 
-  // Выбранная запись ушла в корзину — панель деталей закрывается.
+  // Выбранная запись ушла в корзину, а корзина на графе скрыта, — панель деталей закрывается.
   useEffect(() => {
     if (!all || selectedId === null) return
     const item = all.find((it) => it.id === selectedId)
-    if (item?.deletedAt !== undefined) useUi.getState().select(null)
-  }, [all, selectedId])
+    if (item && isInTrash(item) && (item.deletedAt !== undefined || !showArchive)) useUi.getState().select(null)
+  }, [all, selectedId, showArchive])
 
   // Курсор, наведение и режим связи у ноды, которой больше нет в сцене, сбрасываются.
   useEffect(() => {
@@ -341,11 +342,11 @@ export function GraphView() {
     body = (
       <EmptyState
         icon="graph"
-        title="Все записи в архиве"
-        description="Архив на графе скрыт. Покажите его, чтобы увидеть записи."
+        title="Все записи в корзине"
+        description="Корзина на графе скрыта. Покажите её, чтобы увидеть записи."
         action={
           <Button variant="outline" size="sm" onClick={() => setShowArchive(true)}>
-            Показать архив
+            Показать корзину
           </Button>
         }
       />

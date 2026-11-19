@@ -17,6 +17,12 @@ if (isTauri()) {
     .then((m) => m.startExtInbox())
     .catch((e: unknown) => console.warn('QuickDrop: приём от расширения не запущен', e))
 }
+// Приём записей с телефона из облачного ящика: только оболочка и только при включённой настройке.
+if (isTauri()) {
+  void import('./lib/mailbox/inbox')
+    .then((m) => m.startMailbox())
+    .catch((e: unknown) => console.warn('QuickDrop: приём с телефона не запущен', e))
+}
 startTrashCleanup()
 // Текст из PDF, добавленных до появления извлечения или пришедших из копии: не на старте, чтобы
 // не мешать первому экрану; порциями с паузами, пока не пройдены все.

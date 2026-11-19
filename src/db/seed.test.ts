@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { db } from '@/db/db'
+import { setStatus } from '@/db/repo'
 import { clearAllData, seedDemoData } from '@/db/seed'
 import { getSettings, setSettings } from '@/db/settings'
 import { DEFAULT_SETTINGS, ITEM_TYPES, type Item, type Settings } from '@/types'
@@ -118,16 +119,17 @@ describe('seedDemoData', () => {
 
   it('демо-запись в корзине не воскрешается повторным засевом', async () => {
     await seedDemoData()
+    expect((await db.items.get('demo-06'))!.status).toBe('inbox')
+    // Корзина с 0.2.5 — status archive (с prevStatus и archivedAt).
+    await setStatus('demo-06', 'archive')
     const before = (await db.items.get('demo-06'))!
-    // Перенос в корзину меняет только deletedAt (как repo.deleteItems): остальное совпадает с определением.
-    await db.items.update('demo-06', { deletedAt: 5_000 })
     await db.positions.put({ id: 'demo-06', x: 32, y: -64 })
     const files = await db.files.count()
 
     expect(await seedDemoData(true)).toBe(true)
 
-    expect(await db.items.get('demo-06')).toEqual({ ...before, deletedAt: 5_000 })
-    expect(await db.items.where('deletedAt').above(0).primaryKeys()).toEqual(['demo-06'])
+    expect(await db.items.get('demo-06')).toEqual(before)
+    expect(before).toMatchObject({ status: 'archive', prevStatus: 'inbox', archivedAt: expect.any(Number) })
     // Файл записи в корзине и её место на графе остаются при ней.
     expect(await db.files.count()).toBe(files)
     expect((await db.files.get(before.fileId!))?.itemId).toBe('demo-06')
@@ -155,7 +157,7 @@ describe('seedDemoData', () => {
 
   it('clearAllData очищает данные, но оставляет seeded', async () => {
     await seedDemoData()
-    await db.items.update('demo-01', { deletedAt: 5_000 })
+    await setStatus('demo-01', 'archive')
     await db.positions.bulkPut([
       { id: 'demo-01', x: 1, y: 2 },
       { id: 'demo-02', x: 3, y: 4 },

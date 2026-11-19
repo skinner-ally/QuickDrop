@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Icon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
 import { setSetting, setSettings } from '@/db/settings'
 import { copyText } from '@/lib/actions'
 import {
@@ -37,48 +36,9 @@ import {
 } from '@/lib/shellUi'
 import { confirmDialog } from '@/store/confirm'
 import type { Settings } from '@/types'
-import { CommitInput, Field, Row, Section } from './Section'
+import { CommitInput, Field, Row, Section, SwitchRow } from './Section'
 
 const fail = (e: unknown) => toast.error(describeError(e))
-
-/** Строка «подпись и подсказка слева, переключатель справа». */
-function SwitchRow({
-  id,
-  label,
-  hint,
-  checked,
-  disabled,
-  onChange,
-}: {
-  id: string
-  label: string
-  hint?: ReactNode
-  checked: boolean
-  disabled?: boolean
-  onChange: (v: boolean) => void
-}) {
-  return (
-    <Row>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <label htmlFor={id} className="text-2sm pixel:font-semibold">
-          {label}
-        </label>
-        {hint && (
-          <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-            {hint}
-          </p>
-        )}
-      </div>
-      <Switch
-        id={id}
-        checked={checked}
-        disabled={disabled}
-        aria-describedby={hint ? `${id}-hint` : undefined}
-        onCheckedChange={onChange}
-      />
-    </Row>
-  )
-}
 
 function ExtensionBlock({ settings }: { settings: Settings }) {
   const [status, setStatus] = useState<ExtServerStatus | undefined>()

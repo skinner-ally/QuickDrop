@@ -84,19 +84,32 @@ async function registerShortcut(shortcut: string): Promise<void> {
 /** Итог скачивания из Rust (lib.rs, событие download-finished). */
 interface DownloadFinished {
   name: string | null
+  /** Полный путь сохранённого файла (для «Показать в папке»); у старой оболочки поля нет. */
+  path?: string | null
   success: boolean
 }
 
 /**
- * В macOS скачивание (экспорт копии, «Скачать») идёт без системного интерфейса прямо в «Загрузки»:
- * Rust сообщает итог, а мы показываем, куда сохранён файл. В Windows WebView2 показывает свою панель
- * загрузок, и событие не приходит.
+ * Скачивание (экспорт копии, «Скачать», «Скачать как Markdown») идёт без системного интерфейса прямо в «Загрузки»
+ * (Windows и macOS): Rust сообщает итог, а мы показываем, куда сохранён файл, и даём открыть папку.
  */
 async function listenDownloads(): Promise<void> {
   const { listen } = await import('@tauri-apps/api/event')
   await listen<DownloadFinished>('download-finished', ({ payload }) => {
     if (payload.success) {
-      toast.success(payload.name ? `Сохранено в «Загрузки»: ${payload.name}` : 'Файл сохранён в «Загрузки»')
+      const path = payload.path
+      toast.success(payload.name ? `Сохранено в «Загрузки»: ${payload.name}` : 'Файл сохранён в «Загрузки»', {
+        action: path
+          ? {
+              label: 'Показать в папке',
+              onClick: () => {
+                void revealInExplorer(path).then((ok) => {
+                  if (!ok) toast.error('Не удалось открыть папку')
+                })
+              },
+            }
+          : undefined,
+      })
     } else {
       toast.error(payload.name ? `Не удалось сохранить ${payload.name}` : 'Не удалось сохранить файл')
     }

@@ -8,7 +8,6 @@ import {
   actPurgeAsk,
   actRestoreFromTrash,
   actToLibrary,
-  actUnarchive,
 } from '@/lib/actions'
 import { setFavorite } from '@/db/repo'
 import { useSettings } from '@/db/settings'
@@ -26,6 +25,7 @@ import { EmptyState } from './EmptyState'
 import { CategoriesContext } from './CategoryBadge'
 import { ItemCard, ItemRow, type ItemVariant } from './ItemCard'
 import { TrashDaysContext } from './trashContext'
+import { isInTrash } from '@/lib/archiveTrash'
 
 /** Сколько записей рендерится за раз; остальные подгружаются при прокрутке. */
 const PAGE = 60
@@ -45,11 +45,12 @@ function isTyping(el: EventTarget | null): boolean {
   return role === 'textbox' || role === 'searchbox'
 }
 
-const isTrashed = (item: Item) => item.deletedAt !== undefined
+/** В корзине: status 'archive' (с 0.2.5) или прежняя корзина (deletedAt). */
+const isTrashed = isInTrash
 
 /**
  * Относится ли запись к разделу независимо от поиска и фильтров (статус/избранное).
- * wantTrashed — выдача из корзины (раздел «Корзина» или is:trash): тогда в разделе любая запись корзины,
+ * wantTrashed — выдача из корзины (раздел «Корзина» или is:trash/is:archive): тогда в разделе любая запись корзины,
  * а записи вне корзины — нет (и наоборот).
  */
 function inSection(item: Item, variant: ItemVariant, wantTrashed: boolean): boolean {
@@ -64,8 +65,6 @@ function inSection(item: Item, variant: ItemVariant, wantTrashed: boolean): bool
       return item.status === 'archive'
     case 'favorites':
       return item.favorite === 1 && item.status !== 'archive'
-    case 'trash':
-      return false
   }
 }
 
@@ -77,10 +76,9 @@ const isMutating = (e: KeyboardEvent) => MUTATING_KEYS.some((c, i) => matchKey(e
 // ───────────────────────── разделители по дням ─────────────────────────
 
 /** По какой отметке строки делятся на сутки. */
-type DayField = 'deletedAt' | 'updatedAt' | 'createdAt'
+type DayField = 'updatedAt' | 'createdAt'
 
 const DAY_TS: Record<DayField, (hit: SearchHit) => number> = {
-  deletedAt: (hit) => hit.item.deletedAt ?? hit.item.createdAt,
   updatedAt: (hit) => hit.item.updatedAt,
   createdAt: (hit) => hit.item.createdAt,
 }
@@ -117,10 +115,12 @@ export function ItemList({
 
   const parsed = useMemo(() => {
     const p = parseQuery(query)
-    return { trashed: p.filter.trashed === true, words: queryWords(p.text).length > 0 }
+    const st = p.filter.status
+    const onlyArchive = st === 'archive' || (Array.isArray(st) && st.length > 0 && st.every((x) => x === 'archive'))
+    return { trashed: onlyArchive, words: queryWords(p.text).length > 0 }
   }, [query])
-  // Выдача из корзины: раздел «Корзина» или is:trash в строке поиска любого раздела.
-  const wantTrashed = variant === 'trash' || parsed.trashed
+  // Выдача из корзины: раздел «Корзина» или is:trash (= is:archive) в строке поиска любого раздела.
+  const wantTrashed = variant === 'archive' || parsed.trashed
 
   const [shown, setShown] = useState(PAGE)
   const [kbd, setKbd] = useState(false)
@@ -353,11 +353,8 @@ export function ItemList({
           handled()
           // Запись в корзине — по самой записи (раздел «Корзина» или is:trash): E восстанавливает.
           const gone = items.filter(isTrashed).map((i) => i.id)
-          const live = items.filter((i) => !isTrashed(i))
-          const restore = live.filter((i) => i.status === 'archive').map((i) => i.id)
-          const toLibrary = live.filter((i) => i.status === 'inbox').map((i) => i.id)
+          const toLibrary = items.filter((i) => !isTrashed(i) && i.status === 'inbox').map((i) => i.id)
           if (gone.length) void actRestoreFromTrash(gone)
-          if (restore.length) void actUnarchive(restore)
           if (toLibrary.length) void actToLibrary(toLibrary)
           break
         }
@@ -365,12 +362,11 @@ export function ItemList({
           const items = targets()
           if (items.length === 0) return
           handled()
-          // У записей в корзине A не действует; клавиша всё равно поглощается.
-          const live = items.filter((i) => !isTrashed(i))
-          const toArchive = live.filter((i) => i.status !== 'archive').map((i) => i.id)
-          const restore = live.filter((i) => i.status === 'archive').map((i) => i.id)
-          if (toArchive.length) void actArchive(toArchive)
-          if (restore.length) void actUnarchive(restore)
+          // A — как прежде «в архив / из архива»: вне корзины — в корзину, в корзине — восстановить.
+          const toTrash = items.filter((i) => !isTrashed(i)).map((i) => i.id)
+          const restore = items.filter(isTrashed).map((i) => i.id)
+          if (toTrash.length) void actArchive(toTrash)
+          if (restore.length) void actRestoreFromTrash(restore)
           break
         }
         case 'KeyF': {
@@ -471,9 +467,9 @@ export function ItemList({
   }, [])
 
   // Разделители по дням — только в виде «Список» и без слов поиска (по релевантности дни перемешаны).
-  // В корзине — по дате удаления (раздел сам упорядочивает по ней), иначе по полю сортировки; «по названию» — без них.
-  const grouped = layoutMode === 'list' && !parsed.words && (variant === 'trash' || sort !== 'title')
-  const dayField: DayField = variant === 'trash' ? 'deletedAt' : sort === 'updated' ? 'updatedAt' : 'createdAt'
+  // По полю сортировки; «по названию» — без них.
+  const grouped = layoutMode === 'list' && !parsed.words && sort !== 'title'
+  const dayField: DayField = sort === 'updated' ? 'updatedAt' : 'createdAt'
   const entries = useMemo<ListEntry[]>(() => {
     const rows = hits.slice(0, shown)
     if (!grouped) return rows.map((row) => ({ kind: 'row' as const, row }))

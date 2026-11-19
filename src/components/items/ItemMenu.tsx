@@ -10,7 +10,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
-  actArchive,
   actCopy,
   actDelete,
   actDownload,
@@ -49,7 +48,7 @@ export function itemActionList(item: Item): ItemAction[] {
   list.push({ id: 'copy', label: 'Копировать', icon: 'copy', run: () => void actCopy(item) })
   const hasFile = (item.type === 'file' || item.type === 'image') && !!item.fileId
 
-  // Запись в корзине — по самой записи, а не по разделу (в т.ч. в выдаче is:trash): только чтение и возврат.
+  // Прежняя корзина (deletedAt; только запись из старой копии до переноса) — только чтение и возврат.
   if (item.deletedAt !== undefined) {
     if (hasFile) list.push({ id: 'download', label: 'Скачать', icon: 'download', run: () => void actDownload(item) })
     list.push({ id: 'restore', label: 'Восстановить', icon: 'undo', run: () => void actRestoreFromTrash(item.id), shortcut: 'E' })
@@ -67,10 +66,9 @@ export function itemActionList(item: Item): ItemAction[] {
   } else if (item.status === 'library') {
     list.push({ id: 'to-inbox', label: 'Вернуть во входящие', icon: 'inbox', run: () => void actToInbox(item.id) })
   }
+  // Корзина (с 0.2.5 — бывший архив): запись правится как обычно; «Восстановить» возвращает её на место.
   if (item.status === 'archive') {
-    list.push({ id: 'unarchive', label: 'Вернуть из архива', icon: 'archive-restore', run: () => void actUnarchive(item.id), shortcut: 'A' })
-  } else {
-    list.push({ id: 'archive', label: 'В архив', icon: 'archive', run: () => void actArchive(item.id), shortcut: 'A' })
+    list.push({ id: 'restore', label: 'Восстановить', icon: 'undo', run: () => void actUnarchive(item.id), shortcut: 'E' })
   }
   if (hasFile) {
     list.push({ id: 'download', label: 'Скачать', icon: 'download', run: () => void actDownload(item) })
@@ -78,7 +76,11 @@ export function itemActionList(item: Item): ItemAction[] {
   if (MARKDOWN_TYPES.includes(item.type)) {
     list.push({ id: 'export-md', label: 'Скачать как Markdown', icon: 'file-text', run: () => void actDownloadMarkdown(item) })
   }
-  list.push({ id: 'delete', label: 'Удалить', icon: 'trash', run: () => void actDelete(item.id), destructive: true, shortcut: 'Del' })
+  if (item.status === 'archive') {
+    list.push({ id: 'purge', label: 'Удалить навсегда', icon: 'trash', run: () => void actPurgeAsk(item.id), destructive: true, shortcut: 'Del' })
+  } else {
+    list.push({ id: 'delete', label: 'В корзину', icon: 'trash', run: () => void actDelete(item.id), destructive: true, shortcut: 'Del' })
+  }
   return list
 }
 

@@ -4,13 +4,11 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
-  actArchive,
   actDelete,
   actPurgeAsk,
   actRestoreFromTrash,
   actToLibrary,
   actToggleFavorite,
-  actUnarchive,
 } from '@/lib/actions'
 import { derivedTitleLine, displayTitle, formatBytes, formatDateTime, formatRelative } from '@/lib/itemTitle'
 import { safeImageUrl } from '@/lib/normalize'
@@ -32,9 +30,10 @@ import { ocrMatchSnippet } from './ocrSnippet'
 import { TagChip } from './TagChip'
 import { useDayKey } from '@/hooks/useItems'
 import { TrashDaysContext } from './trashContext'
+import { isInTrash, trashedAtOf } from '@/lib/archiveTrash'
 import { TypeIcon } from './TypeIcon'
 
-export type ItemVariant = 'inbox' | 'library' | 'favorites' | 'archive' | 'trash'
+export type ItemVariant = 'inbox' | 'library' | 'favorites' | 'archive'
 
 export interface ItemEntryProps {
   hit: SearchHit
@@ -179,19 +178,12 @@ function QuickButton({
 /** Быстрые действия по наведению/фокусу (меню «…» отдельно, оно управляет своей видимостью). */
 function QuickActions({ item, variant, dense }: { item: Item; variant: ItemVariant; dense?: boolean }) {
   // Запись в корзине узнаётся по самой записи, а не по разделу: так же и в выдаче is:trash.
-  if (item.deletedAt !== undefined) {
+  // Прежняя корзина (deletedAt) — запись из старой копии до переноса, ведёт себя так же.
+  if (item.status === 'archive' || item.deletedAt !== undefined) {
     return (
       <>
         <QuickButton dense={dense} label="Восстановить" icon="undo" onClick={() => void actRestoreFromTrash(item.id)} />
         <QuickButton dense={dense} label="Удалить навсегда" icon="trash" destructive onClick={() => void actPurgeAsk(item.id)} />
-      </>
-    )
-  }
-  if (variant === 'archive') {
-    return (
-      <>
-        <QuickButton dense={dense} label="Вернуть" icon="archive-restore" onClick={() => void actUnarchive(item.id)} />
-        <QuickButton dense={dense} label="Удалить" icon="trash" destructive onClick={() => void actDelete(item.id)} />
       </>
     )
   }
@@ -200,7 +192,7 @@ function QuickActions({ item, variant, dense }: { item: Item; variant: ItemVaria
       {variant === 'inbox' && (
         <QuickButton dense={dense} label="В базу знаний" icon="check" onClick={() => void actToLibrary(item.id)} />
       )}
-      <QuickButton dense={dense} label="В архив" icon="archive" onClick={() => void actArchive(item.id)} />
+      <QuickButton dense={dense} label="В корзину" icon="trash" onClick={() => void actDelete(item.id)} />
       <QuickButton
         dense={dense}
         label={item.favorite ? 'Убрать из избранного' : 'В избранное'}
@@ -244,11 +236,12 @@ function StarMark({ item, className }: { item: Item; className?: string }) {
  */
 function TrashMeta({ item, stacked, className }: { item: Item; stacked?: boolean; className?: string }) {
   const trashDays = useContext(TrashDaysContext)
-  const deletedAt = item.deletedAt ?? Number.NaN
+  const at = trashedAtOf(item)
+  const deletedAt = at ?? Number.NaN
   // Подписка на смену суток обходит memo строки: остаток («ещё N дн.») не застывает.
   useDayKey()
   const now = Date.now()
-  const left = trashDaysLeft(item.deletedAt, trashDays, now)
+  const left = trashDaysLeft(at, trashDays, now)
   const leftText = trashLeftLabel(left)
   return (
     <span
@@ -302,6 +295,7 @@ function sameItem(a: Item, b: Item): boolean {
     a.updatedAt === b.updatedAt &&
     // Перенос в корзину и восстановление updatedAt не меняют.
     a.deletedAt === b.deletedAt &&
+    a.archivedAt === b.archivedAt &&
     // Распознавание updatedAt не меняет, а сниппет зависит от текста.
     a.ocrAt === b.ocrAt &&
     a.links.length === b.links.length &&
@@ -395,7 +389,7 @@ export const ItemRow = memo(function ItemRow({
   const linkImage = item.type === 'link' ? item.linkMeta?.image : undefined
   const favicon = item.type === 'link' ? item.linkMeta?.favicon : undefined
   const cat = useListCategory(item.categoryId)
-  const trashed = item.deletedAt !== undefined
+  const trashed = isInTrash(item)
 
   return (
     <div
@@ -621,7 +615,7 @@ export const ItemCard = memo(function ItemCard({
   const lead = item.type === 'link' ? domainOf(item.url) : ''
   const ocrFound = ocrMatchSnippet(item, terms)
   const cat = useListCategory(item.categoryId)
-  const trashed = item.deletedAt !== undefined
+  const trashed = isInTrash(item)
 
   return (
     <div

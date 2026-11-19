@@ -19,7 +19,7 @@ export type { Box }
 export const STATUS_LABEL: Record<ItemStatus, string> = {
   inbox: 'Входящие',
   library: 'База знаний',
-  archive: 'Архив',
+  archive: 'Корзина',
 }
 
 /** Фокус возвращается на сцену графа: детали, меню и выбор категории закрываются, клавиши графа продолжают работать. */

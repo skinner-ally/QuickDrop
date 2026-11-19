@@ -134,16 +134,16 @@ describe('findDuplicateLinkIn', () => {
     expect(findDuplicateLinkIn([a], '')).toBeUndefined()
   })
 
-  it('сначала не архивная, затем самая новая', () => {
+  it('корзина (status archive) дублем не считается; из остальных — самая новая', () => {
     const archivedNew = makeLink({ status: 'archive', createdAt: 9000 })
     const libraryOld = makeLink({ status: 'library', createdAt: 1000 })
     const inboxNew = makeLink({ status: 'inbox', createdAt: 5000 })
     expect(findDuplicateLinkIn([archivedNew, libraryOld], 'example.com/a')).toBe(libraryOld)
     expect(findDuplicateLinkIn([archivedNew, libraryOld, inboxNew], 'example.com/a')).toBe(inboxNew)
     expect(findDuplicateLinkIn([inboxNew, libraryOld, archivedNew], 'example.com/a')).toBe(inboxNew)
-    // Есть только архивные — возвращается новейшая из них.
+    // Только в корзине — дубля нет: удалённую страницу можно сохранить снова.
     const archivedOld = makeLink({ status: 'archive', createdAt: 100 })
-    expect(findDuplicateLinkIn([archivedOld, archivedNew], 'example.com/a')).toBe(archivedNew)
+    expect(findDuplicateLinkIn([archivedOld, archivedNew], 'example.com/a')).toBeUndefined()
   })
 
   it('при равных датах результат не зависит от порядка списка', () => {

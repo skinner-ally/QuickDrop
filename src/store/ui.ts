@@ -3,7 +3,7 @@ import { presetOf, relativeRange } from '@/lib/dates'
 import type { ItemFilter, ItemSource, ItemType, SortMode } from '@/types'
 
 /** Разделы приложения. */
-export type View = 'inbox' | 'library' | 'favorites' | 'archive' | 'graph' | 'trash' | 'settings'
+export type View = 'inbox' | 'library' | 'favorites' | 'archive' | 'graph' | 'settings'
 
 /** Разделы без списка записей: заход туда применённый поиск не снимает, он нужен по возвращении. */
 const NO_LIST_VIEWS: ReadonlySet<View> = new Set<View>(['settings', 'graph'])

@@ -10,10 +10,11 @@ import {
   linkItems,
   listSavedSearches,
   purgeItems,
-  restoreFromTrash,
   restoreItems,
   setOcrText,
   setPositions,
+  setStatus,
+  unarchive,
   updateItem,
 } from '@/db/repo'
 import { setSettings } from '@/db/settings'
@@ -139,6 +140,9 @@ const pdfResult = (status: PdfTextResult['status'], text = ''): PdfTextResult =>
 })
 
 const note = (title: string) => createItem({ type: 'text', title, content: title })
+/** С 0.2.5 корзина — status 'archive' (с отметкой archivedAt); прежняя (deletedAt) — только legacy. */
+const toTrash = (ids: string[]) => setStatus(ids, 'archive')
+const fromTrash = (ids: string[]) => unarchive(ids)
 
 const initialUi = useUi.getState()
 const initialGraph = useGraph.getState()
@@ -298,18 +302,36 @@ describe('метаданные ссылки', () => {
 })
 
 describe('корзина', () => {
-  it('actDelete переносит в корзину, «Отменить» возвращает запись как была', async () => {
+  it('actDelete переносит в корзину (status archive + archivedAt), «Отменить» возвращает запись на место', async () => {
     const item = await note('Одна')
     await actDelete(item.id)
-    expect((await getItem(item.id))?.deletedAt).toBeTypeOf('number')
+    const binned = (await getItem(item.id))!
+    expect(binned.status).toBe('archive')
+    expect(binned.prevStatus).toBe('inbox')
+    expect(binned.archivedAt).toBeTypeOf('number')
+    // прежняя корзина больше не используется
+    expect('deletedAt' in binned).toBe(false)
     const shown = lastToast()
     expect(shown.text).toBe('В корзине')
     expect(shown.options?.action?.label).toBe('Отменить')
 
     shown.options!.action!.onClick()
-    await until(async () => (await getItem(item.id))?.deletedAt === undefined)
-    expect(await getItem(item.id)).toEqual(item)
+    await until(async () => (await getItem(item.id))?.status === 'inbox')
+    const back = (await getItem(item.id))!
+    // смена статуса — правка, updatedAt новый; остальное — как было, без отметок корзины
+    expect(back).toEqual({ ...item, updatedAt: back.updatedAt })
     expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
+  it('actDelete: «Отменить» возвращает каждую запись в свой статус', async () => {
+    const a = await note('A')
+    const b = await createItem({ type: 'text', content: 'B', status: 'library' })
+    await actDelete([a.id, b.id])
+    expect(lastToast().text).toBe('В корзине: 2')
+    lastToast().options!.action!.onClick()
+    await until(async () => (await getItem(b.id))?.status === 'library')
+    expect((await getItem(a.id))!.status).toBe('inbox')
+    expect('archivedAt' in (await getItem(b.id))!).toBe(false)
   })
 
   it('actDelete: пакет — со счётчиком; нечего удалять — без toast', async () => {
@@ -328,18 +350,23 @@ describe('корзина', () => {
 
   it('actRestoreFromTrash возвращает из корзины и считает только то, что там лежало', async () => {
     const a = await note('A')
-    const b = await note('B')
+    const b = await createItem({ type: 'text', content: 'B', status: 'library' })
     const c = await note('C')
-    await deleteItems([a.id, b.id])
+    await toTrash([a.id, b.id])
 
     await actRestoreFromTrash(a.id)
-    expect(lastToast()).toEqual({ text: 'Восстановлено', options: undefined })
-    expect(await getItem(a.id)).toEqual(a)
+    expect(lastToast().text).toBe('Восстановлено')
+    expect(lastToast().options?.action?.label).toBe('Отменить')
+    const a1 = (await getItem(a.id))!
+    expect(a1).toEqual({ ...a, updatedAt: a1.updatedAt })
 
-    await deleteItems([a.id])
+    await toTrash([a.id])
     await actRestoreFromTrash([a.id, b.id, c.id, 'нет-такой'])
     expect(lastToast().text).toBe('Восстановлено: 2')
-    expect((await getItem(b.id))?.deletedAt).toBeUndefined()
+    // каждая — туда, откуда пришла
+    expect((await getItem(a.id))!.status).toBe('inbox')
+    expect((await getItem(b.id))!.status).toBe('library')
+    expect('archivedAt' in (await getItem(b.id))!).toBe(false)
 
     mocks.toast.mockClear()
     await actRestoreFromTrash([a.id, c.id])
@@ -347,11 +374,19 @@ describe('корзина', () => {
     expect(await getItem(c.id)).toEqual(c)
   })
 
+  it('actRestoreFromTrash: запись прежней корзины (deletedAt, из старой копии) возвращается как была', async () => {
+    const a = await note('A')
+    await deleteItems([a.id])
+    await actRestoreFromTrash(a.id)
+    expect(lastToast()).toEqual({ text: 'Восстановлено', options: undefined })
+    expect(await getItem(a.id)).toEqual(a)
+  })
+
   it('actPurge удаляет навсегда и не предлагает отмену', async () => {
     const a = await note('A')
     const b = await note('B')
     const c = await note('C')
-    await deleteItems([a.id])
+    await toTrash([a.id])
 
     await actPurge(a.id)
     expect(lastToast()).toEqual({ text: 'Удалено навсегда', options: undefined })
@@ -376,12 +411,14 @@ describe('корзина', () => {
     await actEmptyTrash()
     expect(mocks.toast).not.toHaveBeenCalled()
 
-    await deleteItems([a.id])
+    await toTrash([a.id])
     await actEmptyTrash()
     expect(lastToast()).toEqual({ text: 'Корзина очищена: 1', options: undefined })
 
+    // корзина-архив и запись прежней корзины (из старой копии) очищаются вместе
     const c = await note('C')
-    await deleteItems([b.id, c.id])
+    await toTrash([b.id])
+    await deleteItems([c.id])
     await actEmptyTrash()
     expect(lastToast().text).toBe('Корзина очищена: 2')
     expect(await db.items.toArray()).toEqual([keep])
@@ -767,7 +804,7 @@ describe('правка и очистка распознанного текста
 describe('подтверждения окончательного удаления', () => {
   it('actPurgeAsk: одна запись — заголовок в вопросе; «Отмена» — запись на месте, «Удалить навсегда» — удалена', async () => {
     const item = await createItem({ type: 'text', content: '# План **на год**\nдетали' })
-    await deleteItems([item.id])
+    await toTrash([item.id])
 
     mocks.confirm.mockResolvedValueOnce(false)
     await actPurgeAsk(item.id)
@@ -789,7 +826,7 @@ describe('подтверждения окончательного удалени
   it('actPurgeAsk: несколько записей — число без повторов', async () => {
     const a = await note('A')
     const b = await note('B')
-    await deleteItems([a.id, b.id])
+    await toTrash([a.id, b.id])
     mocks.confirm.mockResolvedValueOnce(true)
     await actPurgeAsk([a.id, b.id, a.id])
     expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(
@@ -823,7 +860,7 @@ describe('подтверждения окончательного удалени
   it('actPurgeAsk: смешанный список — вопрос и удаление только про корзину', async () => {
     const a = await note('A')
     const b = await note('B')
-    await deleteItems([a.id])
+    await toTrash([a.id])
     mocks.confirm.mockResolvedValueOnce(true)
     await actPurgeAsk([a.id, b.id])
     expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(
@@ -838,9 +875,9 @@ describe('подтверждения окончательного удалени
     const a = await note('A')
     const b = await note('B')
     const c = await note('C')
-    await deleteItems([a.id, b.id, c.id])
+    await toTrash([a.id, b.id, c.id])
     mocks.confirm.mockImplementationOnce(async () => {
-      await restoreFromTrash([a.id])
+      await fromTrash([a.id])
       return true
     })
     await actPurgeAsk([a.id, b.id, c.id])
@@ -849,7 +886,7 @@ describe('подтверждения окончательного удалени
     )
     const restored = await getItem(a.id)
     expect(restored).toBeDefined()
-    expect(restored?.deletedAt).toBeUndefined()
+    expect(restored?.status).toBe('inbox')
     expect(await getItem(b.id)).toBeUndefined()
     expect(await getItem(c.id)).toBeUndefined()
     expect(lastToast().text).toBe('Удалено навсегда: 2')
@@ -857,77 +894,100 @@ describe('подтверждения окончательного удалени
 
   it('actPurgeAsk: всё восстановили, пока висел вопрос, — ничего не удаляется и не сообщается', async () => {
     const a = await note('A')
-    await deleteItems([a.id])
+    await toTrash([a.id])
     mocks.confirm.mockImplementationOnce(async () => {
-      await restoreFromTrash([a.id])
+      await fromTrash([a.id])
       return true
     })
     await actPurgeAsk(a.id)
-    expect((await getItem(a.id))?.deletedAt).toBeUndefined()
+    expect((await getItem(a.id))?.status).toBe('inbox')
     expect(mocks.toast).not.toHaveBeenCalled()
   })
 
   it('actPurgeAsk: ошибка чтения базы — toast.error, без вопроса', async () => {
     const a = await note('A')
-    await deleteItems([a.id])
+    await toTrash([a.id])
     vi.spyOn(db.items, 'get').mockRejectedValue(new Error('база недоступна'))
     await expect(actPurgeAsk(a.id)).resolves.toBeUndefined()
     expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('база недоступна')
     expect(mocks.confirm).not.toHaveBeenCalled()
   })
 
-  it('actEmptyTrashAsk: число из снимка корзины; «Отмена» — корзина цела', async () => {
+  it('actPurgeAsk: запись прежней корзины (deletedAt) тоже считается корзиной', async () => {
+    const a = await note('A')
+    await deleteItems([a.id])
+    mocks.confirm.mockResolvedValueOnce(true)
+    await actPurgeAsk(a.id)
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    expect(await getItem(a.id)).toBeUndefined()
+  })
+
+  it('actEmptyTrashAsk: число — корзина-архив из общего снимка и прежняя корзина; «Отмена» — корзина цела', async () => {
     const a = await note('A')
     const b = await note('B')
+    const old = await note('Старая')
     const keep = await note('Остаётся')
-    await deleteItems([a.id, b.id])
-    mocks.trashSnapshot.mockReturnValue([(await getItem(a.id))!, (await getItem(b.id))!])
+    await toTrash([a.id, b.id])
+    await deleteItems([old.id])
+    // общий снимок — записи вне прежней корзины (корзина-архив в нём есть); снимок прежней корзины — отдельно
+    mocks.allSnapshot.mockReturnValue([(await getItem(a.id))!, (await getItem(b.id))!, keep])
+    mocks.trashSnapshot.mockReturnValue([(await getItem(old.id))!])
 
     mocks.confirm.mockResolvedValueOnce(false)
     await actEmptyTrashAsk()
     expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith({
       title: 'Очистить корзину?',
-      description: 'Все записи в корзине (2) будут удалены без возможности восстановления.',
+      description: 'Все записи в корзине (3) будут удалены без возможности восстановления.',
       confirmLabel: 'Очистить',
       destructive: true,
     })
-    expect(await db.items.count()).toBe(3)
+    expect(await db.items.count()).toBe(4)
 
     mocks.confirm.mockResolvedValueOnce(true)
     await actEmptyTrashAsk()
     expect(await db.items.toArray()).toEqual([keep])
-    expect(lastToast().text).toBe('Корзина очищена: 2')
+    expect(lastToast().text).toBe('Корзина очищена: 3')
   })
 
   it('actEmptyTrashAsk: восстановленное, пока висел вопрос, остаётся; toast — фактическое число', async () => {
     const a = await note('A')
     const b = await note('B')
-    await deleteItems([a.id, b.id])
-    mocks.trashSnapshot.mockReturnValue([(await getItem(a.id))!, (await getItem(b.id))!])
+    await toTrash([a.id, b.id])
+    mocks.allSnapshot.mockReturnValue([(await getItem(a.id))!, (await getItem(b.id))!])
+    mocks.trashSnapshot.mockReturnValue([])
     mocks.confirm.mockImplementationOnce(async () => {
-      await restoreFromTrash([a.id])
+      await fromTrash([a.id])
       return true
     })
     await actEmptyTrashAsk()
     expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ description: 'Все записи в корзине (2) будут удалены без возможности восстановления.' }),
     )
-    expect((await getItem(a.id))?.deletedAt).toBeUndefined()
+    expect((await getItem(a.id))?.status).toBe('inbox')
     expect(await getItem(b.id)).toBeUndefined()
     expect(lastToast().text).toBe('Корзина очищена: 1')
   })
 
-  it('actEmptyTrashAsk: пустая корзина — без вопроса; снимка нет — вопрос без числа', async () => {
+  it('actEmptyTrashAsk: пустая корзина — без вопроса; какого-то снимка нет — вопрос без числа', async () => {
+    mocks.allSnapshot.mockReturnValue([])
     mocks.trashSnapshot.mockReturnValue([])
+    await actEmptyTrashAsk()
+    // записи вне корзины корзину не наполняют
+    mocks.allSnapshot.mockReturnValue([await note('Живая')])
     await actEmptyTrashAsk()
     expect(mocks.confirm).not.toHaveBeenCalled()
 
-    mocks.trashSnapshot.mockReturnValue(undefined)
-    mocks.confirm.mockResolvedValueOnce(false)
+    mocks.confirm.mockResolvedValue(false)
+    const noCount = expect.objectContaining({ description: 'Все записи в корзине будут удалены без возможности восстановления.' })
+    mocks.allSnapshot.mockReturnValue(undefined)
     await actEmptyTrashAsk()
-    expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ description: 'Все записи в корзине будут удалены без возможности восстановления.' }),
-    )
+    expect(mocks.confirm).toHaveBeenLastCalledWith(noCount)
+
+    mocks.allSnapshot.mockReturnValue([])
+    mocks.trashSnapshot.mockReturnValue(undefined)
+    await actEmptyTrashAsk()
+    expect(mocks.confirm).toHaveBeenLastCalledWith(noCount)
+    expect(mocks.confirm).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -1060,9 +1120,12 @@ describe('openItemInSection', () => {
     expect(useUi.getState()).toMatchObject({ view: 'archive', selectedId: 'b' })
   })
 
-  it('запись в корзине — раздел «Корзина»', () => {
+  it('запись в корзине — раздел «Корзина» (archive), в т.ч. запись прежней корзины (deletedAt)', () => {
+    openItemInSection(item({ id: 'b', status: 'archive' }))
+    expect(useUi.getState()).toMatchObject({ view: 'archive', selectedId: 'b' })
+    useUi.getState().setView('inbox')
     openItemInSection(item({ id: 't', status: 'inbox', deletedAt: 5 }))
-    expect(useUi.getState()).toMatchObject({ view: 'trash', selectedId: 't' })
+    expect(useUi.getState()).toMatchObject({ view: 'archive', selectedId: 't' })
   })
 
   it('тот же раздел не меняется: фильтры сохраняются', () => {
@@ -1072,7 +1135,7 @@ describe('openItemInSection', () => {
     expect(useUi.getState()).toMatchObject({ view: 'library', selectedId: 'a', filter: { tags: ['js'] } })
   })
 
-  it('«Избранное» остаётся для своей записи; архив, корзина и не избранное — в свой раздел', () => {
+  it('«Избранное» остаётся для своей записи; корзина и не избранное — в свой раздел', () => {
     useUi.getState().setView('favorites')
     openItemInSection(item({ id: 'f', status: 'inbox', favorite: 1 }))
     expect(useUi.getState()).toMatchObject({ view: 'favorites', selectedId: 'f' })
@@ -1082,7 +1145,7 @@ describe('openItemInSection', () => {
 
     useUi.getState().setView('favorites')
     openItemInSection(item({ id: 'ft', status: 'library', favorite: 1, deletedAt: 7 }))
-    expect(useUi.getState().view).toBe('trash')
+    expect(useUi.getState().view).toBe('archive')
 
     useUi.getState().setView('favorites')
     openItemInSection(item({ id: 'n', status: 'library', favorite: 0 }))
@@ -1112,11 +1175,11 @@ describe('граф: openItemInSection и actApplySearch', () => {
     expect(useGraph.getState().showArchive).toBe(true)
   })
 
-  it('запись из корзины: «Корзина»; показ архива не трогается', () => {
+  it('запись прежней корзины (deletedAt): «Корзина»; показ архива не трогается', () => {
     useUi.getState().setView('graph')
     useGraph.getState().setShowArchive(false)
-    openItemInSection(item({ id: 't', status: 'archive', deletedAt: 5 }))
-    expect(useUi.getState()).toMatchObject({ view: 'trash', selectedId: 't' })
+    openItemInSection(item({ id: 't', status: 'library', deletedAt: 5 }))
+    expect(useUi.getState()).toMatchObject({ view: 'archive', selectedId: 't' })
     expect(useGraph.getState().showArchive).toBe(false)
   })
 
@@ -1346,19 +1409,19 @@ describe('сохранённые поиски: экран', () => {
     actApplySearch(search('is:archive react'))
     expect(useUi.getState()).toMatchObject({ view: 'archive', query: 'is:archive react', filter: {} })
 
-    actApplySearch(search('is:trash is:inbox'))
-    expect(useUi.getState().view).toBe('trash')
+    // is:trash — корзина, раздел archive
+    actApplySearch(search('is:trash react'))
+    expect(useUi.getState().view).toBe('archive')
     actApplySearch(search('is:fav'))
     expect(useUi.getState().view).toBe('favorites')
   })
 
-  it('actApplySearch: без раздела в запросе — текущий; из настроек и корзины — «База знаний»', () => {
+  it('actApplySearch: без раздела в запросе — текущий (в т.ч. корзина); из настроек — «База знаний»', () => {
     const cases: Array<[View, View]> = [
       ['inbox', 'inbox'],
       ['favorites', 'favorites'],
       ['archive', 'archive'],
       ['settings', 'library'],
-      ['trash', 'library'],
     ]
     for (const [from, to] of cases) {
       useUi.getState().setView(from)
@@ -1484,10 +1547,12 @@ describe('сохранённые поиски: экран', () => {
     )
   })
 
-  it('actSaveCurrentSearch: в корзине is:trash сохраняется и при своём статусе', async () => {
-    useUi.getState().setView('trash')
+  it('actSaveCurrentSearch: в корзине раздел сохраняется оператором статуса; свой статус его заменяет', async () => {
+    useUi.getState().setView('archive')
+    useUi.getState().setQuery('отчёт')
+    expect((await actSaveCurrentSearch('Корзина'))?.query).toBe('is:archive отчёт')
     useUi.getState().setQuery('is:inbox')
-    expect((await actSaveCurrentSearch())?.query).toBe('is:trash is:inbox')
+    expect((await actSaveCurrentSearch('Входящие'))?.query).toBe('is:inbox')
   })
 })
 
@@ -1539,6 +1604,9 @@ describe('actDownloadMarkdown', () => {
     expect(anchors[0]?.download).toBe('Идея.md')
 
     mocks.allSnapshot.mockReturnValue([await note('Другое')])
+    // тот же файл сразу повторно не скачивается (lib/downloadGuard): второй раз — «позже»
+    const later = Date.now() + 60_000
+    vi.spyOn(Date, 'now').mockReturnValue(later)
     await actDownloadMarkdown(item)
     expect(anchors[1]?.download).toBe('Идея.md')
     expect(mocks.toastError).not.toHaveBeenCalled()

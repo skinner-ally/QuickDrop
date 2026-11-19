@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { matchKey } from '@/lib/keys'
 import { Icon, usePixel, type IconName } from '@/components/icons'
 import { useTheme } from '@/components/layout/ThemeProvider'
@@ -8,7 +8,7 @@ import { Kbd } from '@/components/ui/kbd'
 import { CategoryDot } from '@/components/items/CategoryBadge'
 import { createCategory, updateCategory } from '@/db/repo'
 import { setSetting, useSettings } from '@/db/settings'
-import { useCategories, useCounts, useLegendCounts, useTrashCount } from '@/hooks/useItems'
+import { useCategories, useCounts, useLegendCounts } from '@/hooks/useItems'
 import { describeError } from '@/lib/errors'
 import { NavButton, SectionHeader } from '@/components/layout/NavButton'
 import { SavedSearches } from '@/components/layout/SavedSearches'
@@ -18,19 +18,18 @@ import { CATEGORY_COLORS, type Category, type Settings } from '@/types'
 
 const TOP_TAGS = 12
 
-// Порядок совпадает с клавишами 1–5 (useHotkeys.VIEW_BY_DIGIT); «Корзина» последней, без цифры.
+// Порядок совпадает с клавишами 1–5 (useHotkeys.VIEW_BY_DIGIT). «Корзина» — бывший архив (status 'archive'), клавиша 4.
 const NAV_ITEMS: Array<{
   view: View
   label: string
   icon: IconName
-  count?: 'inbox' | 'library' | 'favorites' | 'archive' | 'trash'
+  count?: 'inbox' | 'library' | 'favorites' | 'archive'
 }> = [
   { view: 'inbox', label: 'Входящие', icon: 'inbox', count: 'inbox' },
   { view: 'library', label: 'База знаний', icon: 'library', count: 'library' },
   { view: 'favorites', label: 'Избранное', icon: 'star', count: 'favorites' },
-  { view: 'archive', label: 'Архив', icon: 'archive', count: 'archive' },
+  { view: 'archive', label: 'Корзина', icon: 'trash', count: 'archive' },
   { view: 'graph', label: 'Граф', icon: 'graph' },
-  { view: 'trash', label: 'Корзина', icon: 'trash', count: 'trash' },
 ]
 
 const THEME_CYCLE: Settings['theme'][] = ['system', 'light', 'dark']
@@ -154,9 +153,7 @@ export function Sidebar() {
   const openCapture = useUi((s) => s.openCapture)
   const pixel = usePixel()
 
-  const baseCounts = useCounts()
-  const trashCount = useTrashCount()
-  const counts = useMemo(() => ({ ...baseCounts, trash: trashCount }), [baseCounts, trashCount])
+  const counts = useCounts()
   const categories = useCategories()
 
   const [catsOpen, setCatsOpen] = useState(true)

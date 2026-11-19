@@ -87,9 +87,9 @@ export function GraphToolbar() {
         variant="outline"
         size="icon-sm"
         className={BTN}
-        aria-label="Показывать архив"
+        aria-label="Показывать корзину"
         aria-pressed={showArchive}
-        title="Показывать архив"
+        title="Показывать корзину"
         onClick={() => setShowArchive(!showArchive)}
       >
         <Icon name={showArchive ? 'eye' : 'eye-off'} className="size-4" />

@@ -5,7 +5,6 @@ import {
   clearPositions,
   createItem,
   createSavedSearch,
-  deleteItems,
   deleteSavedSearch,
   emptyTrash,
   findDuplicateLink,
@@ -17,9 +16,11 @@ import {
   listLiveItems,
   listSavedSearches,
   purgeItems,
+  removeItemFile,
   reorderSavedSearches,
+  replaceItemFile,
   restoreFromTrash,
-  restoreItems,
+  restoreItemFile,
   restoreSavedSearch,
   setCategory,
   setOcrText,
@@ -29,6 +30,7 @@ import {
   unarchive,
   unlinkItems,
   updateSavedSearch,
+  type FileSnapshot,
 } from '@/db/repo'
 import { getSettings } from '@/db/settings'
 import { getAllItemsSnapshot, getTrashedItemsSnapshot } from '@/hooks/useItems'
@@ -40,8 +42,9 @@ import { displayTitle } from '@/lib/itemTitle'
 import { fetchLinkMeta } from '@/lib/linkMeta'
 import { cleanOcrText, hasLinkContent, safeLinkUrl, settleLinkMeta } from '@/lib/normalize'
 import { extractItemText } from '@/lib/ocr'
-import { getOcrJob, ocrKindOf, setOcrNote, type OcrKind, type OcrOutcome } from '@/lib/ocrState'
+import { getOcrJob, ocrKindOf, setOcrNote, subscribeOcr, type OcrKind, type OcrOutcome } from '@/lib/ocrState'
 import { isTauri } from '@/lib/platform'
+import { createDownloadGuard, downloadKey } from '@/lib/downloadGuard'
 import {
   alreadySavedText,
   currentSearchQuery,
@@ -308,6 +311,8 @@ async function changeStatus(
   ids: string | string[],
   apply: (list: string[]) => Promise<void>,
   message: string,
+  /** Какие записи трогать; прочие пропускаются и не считаются (например, уже лежащие в корзине). */
+  accept?: (item: Item) => boolean,
 ): Promise<void> {
   await safe(async () => {
     const list = toArray(ids)
@@ -316,9 +321,10 @@ async function changeStatus(
     const before = new Map<string, ItemStatus>()
     for (const id of list) {
       const it = await getItem(id)
-      if (it) before.set(id, it.status)
+      if (it && (!accept || accept(it))) before.set(id, it.status)
     }
-    await apply(list)
+    if (before.size === 0) return
+    await apply([...before.keys()])
     const text = before.size > 1 ? `${message}: ${before.size}` : message
     toast(text, {
       action: {
@@ -339,10 +345,15 @@ export const actToLibrary = (ids: string | string[]) =>
   changeStatus(ids, (l) => setStatus(l, 'library'), 'В базе знаний')
 export const actToInbox = (ids: string | string[]) =>
   changeStatus(ids, (l) => setStatus(l, 'inbox'), 'Во входящих')
+/**
+ * В корзину (с 0.2.5 корзина — это status 'archive'; прежняя «архивация» и «удаление» — одно действие).
+ * Уже лежащие в корзине пропускаются; «Отменить» возвращает каждую запись на её место.
+ */
 export const actArchive = (ids: string | string[]) =>
-  changeStatus(ids, (l) => setStatus(l, 'archive'), 'В архиве')
+  changeStatus(ids, (l) => setStatus(l, 'archive'), 'В корзине', (it) => it.status !== 'archive')
+/** Восстановить из корзины туда, откуда запись пришла. */
 export const actUnarchive = (ids: string | string[]) =>
-  changeStatus(ids, (l) => unarchive(l), 'Возвращено из архива')
+  changeStatus(ids, (l) => unarchive(l), 'Восстановлено', (it) => it.status === 'archive')
 
 export async function actToggleFavorite(item: Item): Promise<void> {
   await safe(() => toggleFavorite(item.id))
@@ -352,25 +363,25 @@ export async function actToggleFavorite(item: Item): Promise<void> {
 
 const counted = (message: string, n: number): string => (n > 1 ? `${message}: ${n}` : message)
 
-/** Переносит записи в корзину. */
+/** Переносит записи в корзину (= actArchive; имя осталось у Del, меню «Удалить» и сцены казни на графе). */
 export async function actDelete(ids: string | string[]): Promise<void> {
-  await safe(async () => {
-    const list = toArray(ids)
-    if (list.length === 0) return
-    const snapshots = await deleteItems(list)
-    if (snapshots.length === 0) return
-    toast(counted('В корзине', snapshots.length), {
-      action: {
-        label: 'Отменить',
-        onClick: () => {
-          void safe(() => restoreItems(snapshots))
-        },
-      },
-    })
-  })
+  await actArchive(ids)
 }
 
+/**
+ * Возвращает записи прежней корзины (deletedAt — только из старых копий, пока их не перенесли) и нынешней
+ * (status 'archive').
+ */
 export async function actRestoreFromTrash(ids: string | string[]): Promise<void> {
+  const list = [...new Set(toArray(ids))]
+  const archived: string[] = []
+  for (const id of list) if ((await safe(() => getItem(id)))?.status === 'archive') archived.push(id)
+  if (archived.length) await actUnarchive(archived)
+  const legacy = list.filter((id) => !archived.includes(id))
+  if (legacy.length) await actRestoreLegacyTrash(legacy)
+}
+
+async function actRestoreLegacyTrash(ids: string[]): Promise<void> {
   await safe(async () => {
     const list = [...new Set(toArray(ids))]
     // restoreFromTrash молча пропускает то, чего в корзине нет, — считаем сами, что действительно вернётся.
@@ -407,7 +418,7 @@ const PURGE_TAIL = 'без возможности восстановления.'
 /** Записи из списка, которые сейчас лежат в корзине (по базе, а не по снимку списка). */
 async function trashedNow(ids: string[]): Promise<Item[]> {
   const items = await Promise.all(ids.map((id) => getItem(id)))
-  return items.filter((it): it is Item => it?.deletedAt !== undefined)
+  return items.filter((it): it is Item => !!it && (it.status === 'archive' || it.deletedAt !== undefined))
 }
 
 /**
@@ -440,7 +451,9 @@ export async function actPurgeAsk(ids: string | string[]): Promise<void> {
 /** Подтверждение с числом записей в корзине → actEmptyTrash. Корзина пуста — ничего. */
 export async function actEmptyTrashAsk(): Promise<void> {
   // Новых чтений базы нет: число берётся из общего снимка; снимка ещё нет — вопрос без числа.
-  const count = getTrashedItemsSnapshot()?.length
+  const all = getAllItemsSnapshot()
+  const legacy = getTrashedItemsSnapshot()
+  const count = all && legacy ? all.filter((it) => it.status === 'archive').length + legacy.length : undefined
   if (count === 0) return
   const ok = await confirmDialog({
     title: 'Очистить корзину?',
@@ -509,11 +522,11 @@ export async function actSaveCurrentSearch(name?: string): Promise<SavedSearch |
   return actSaveSearch(prepared.name, prepared.query)
 }
 
-/** Разделы, куда поиск без своего раздела не применяется: у настроек нет списка, а корзина ищет только удалённое. */
-const NO_LIST_VIEWS: ReadonlySet<View> = new Set<View>(['settings', 'trash'])
+/** Разделы, куда поиск без своего раздела не применяется: у настроек нет списка. */
+const NO_LIST_VIEWS: ReadonlySet<View> = new Set<View>(['settings'])
 
 /**
- * Применяет сохранённый поиск: раздел — из самого запроса (viewForQuery), иначе текущий; из настроек и корзины
+ * Применяет сохранённый поиск: раздел — из самого запроса (viewForQuery), иначе текущий; из настроек
  * без своего раздела в запросе — «База знаний». В «Графе» поиск остаётся в «Графе» и приглушает ноды: свой
  * is:<раздел> в запросе — обычный оператор отбора, а не переход.
  */
@@ -621,7 +634,8 @@ export function openItemInSection(
     ui.select(item.id)
     return
   }
-  const target: View = trashed ? 'trash' : item.status
+  // Прежняя корзина (deletedAt) — только у записи из старой копии до переноса: её место тоже в корзине.
+  const target: View = trashed ? 'archive' : item.status
   const inFavorites = ui.view === 'favorites' && item.favorite === 1 && item.status !== 'archive' && !trashed
   if (ui.view !== target && !inFavorites) ui.setView(target)
   useUi.getState().select(item.id)
@@ -814,12 +828,20 @@ export function actOpen(item: Item): void {
   void openLink(item.url)
 }
 
+const downloadGuard = createDownloadGuard()
+
 /**
- * Сохраняет Blob файлом через `<a download>`. В Tauri такое скачивание обрабатывает оболочка:
- * WebView2 — своей панелью загрузок, macOS — обработчиком в src-tauri/src/lib.rs (без него WKWebView
- * скачивание отменяет), итог показывает src/lib/desktop.ts.
+ * Сохраняет Blob файлом через `<a download>`. В Tauri такое скачивание обрабатывает оболочка
+ * (обработчик в src-tauri/src/lib.rs, Windows и macOS): файл ложится в «Загрузки», итог с «Показать в папке»
+ * показывает src/lib/desktop.ts. В вебе браузер показывает своё; здесь — короткий toast о начале.
+ * Тот же файл повторно в течение нескольких секунд не скачивается (lib/downloadGuard).
  */
 export function saveBlob(blob: Blob, name: string): void {
+  if (!downloadGuard.tryStart(downloadKey(name, blob.size), Date.now())) {
+    toast('Файл уже скачивается', { id: 'download-repeat' })
+    return
+  }
+  if (!isTauri()) toast(`Скачивание: ${name}`)
   const href = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = href
@@ -829,6 +851,63 @@ export function saveBlob(blob: Blob, name: string): void {
   a.click()
   a.remove()
   setTimeout(() => URL.revokeObjectURL(href), 10_000)
+}
+
+/** Отмена замены/удаления файла с понятной ошибкой. */
+function undoFile(snapshot: FileSnapshot): void {
+  void safe(async () => {
+    if (!(await restoreItemFile(snapshot))) throw new Error('Запись уже удалена')
+  })
+}
+
+/**
+ * Заменяет файл записи; «Отменить» возвращает прежний. Текст PDF нового файла извлекается локально в фоне;
+ * распознавание моделью — только кнопкой (автораспознавание касается новых записей, а не правки старых).
+ */
+export async function actReplaceFile(item: Item, file: File): Promise<void> {
+  await safe(async () => {
+    // Распознавание прежнего файла останавливается: его текст не должен лечь в запись с новым файлом.
+    const hadJob = stopOcrJob(item.id)
+    const snapshot = await replaceItemFile(item.id, file)
+    toast(`Файл заменён: ${file.name || 'файл'}`, { action: { label: 'Отменить', onClick: () => undoFile(snapshot) } })
+    const fresh = await getItem(item.id)
+    if (!fresh || ocrKindOf(fresh) !== 'pdf') return
+    // Пока прежняя задача не снята с учёта, extractItemText вернул бы её итог, а не разобрал новый файл.
+    if (hadJob) await waitOcrIdle(item.id, 5000)
+    void extractItemText(fresh, { vision: false })
+  })
+}
+
+/** Останавливает распознавание записи; true — задача была. */
+function stopOcrJob(id: string): boolean {
+  const job = getOcrJob(id)
+  job?.cancel?.()
+  return !!job
+}
+
+/** Ждёт, пока у записи не останется задачи распознавания (не дольше timeoutMs). */
+function waitOcrIdle(id: string, timeoutMs: number): Promise<void> {
+  if (!getOcrJob(id)) return Promise.resolve()
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      unsubscribe()
+      resolve()
+    }
+    const timer = setTimeout(finish, timeoutMs)
+    const unsubscribe = subscribeOcr(() => {
+      if (!getOcrJob(id)) finish()
+    })
+  })
+}
+
+/** Убирает файл из записи (она становится «Текстом»); «Отменить» возвращает файл. */
+export async function actRemoveFile(item: Item): Promise<void> {
+  await safe(async () => {
+    stopOcrJob(item.id)
+    const snapshot = await removeItemFile(item.id)
+    toast('Файл убран из записи', { action: { label: 'Отменить', onClick: () => undoFile(snapshot) } })
+  })
 }
 
 export async function actDownload(item: Item): Promise<void> {

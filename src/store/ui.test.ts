@@ -167,7 +167,7 @@ describe('setView и применённый сохранённый поиск', 
   })
 
   it('нетронутый применённый поиск снимается при переходе в другой раздел', () => {
-    for (const view of ['inbox', 'archive', 'favorites', 'trash'] as const) {
+    for (const view of ['inbox', 'archive', 'favorites'] as const) {
       apply()
       useUi.getState().setView(view)
       expect(useUi.getState(), view).toMatchObject({ view, query: '', appliedQuery: null, appliedView: null })

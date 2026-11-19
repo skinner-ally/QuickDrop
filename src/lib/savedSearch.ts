@@ -27,7 +27,7 @@ export function isNarrowed(query: string, filter: UiFilter): boolean {
   )
 }
 
-/** Часть фильтра, которую задаёт раздел: inbox/library/archive → status, favorites → favorite, trash → trashed; иначе {}. */
+/** Часть фильтра, которую задаёт раздел: inbox/library/archive (корзина) → status, favorites → favorite; иначе {}. */
 export function sectionFilter(view: View): ItemFilter {
   switch (view) {
     case 'inbox':
@@ -36,8 +36,6 @@ export function sectionFilter(view: View): ItemFilter {
       return { status: view }
     case 'favorites':
       return { favorite: true }
-    case 'trash':
-      return { trashed: true }
     default:
       return {}
   }
@@ -53,15 +51,11 @@ function sectionPart(view: View, own: ItemFilter): ItemFilter {
     case 'inbox':
     case 'library':
     case 'archive':
-      // Свой статус или is:trash в строке заменяют статус раздела.
-      return own.status === undefined && own.trashed !== true ? section : {}
+      // Свой статус в строке (is:trash — это тоже статус archive) заменяет статус раздела.
+      return own.status === undefined ? section : {}
     case 'favorites':
-      // computeVisible оставляет избранное и при своём статусе ({ ...base, status }); is:trash его снимает.
-      return own.favorite !== true && own.trashed !== true ? section : {}
-    case 'trash':
-      // В корзине свой статус сужает корзину ({ trashed: true, status }): без is:trash поиск открылся бы
-      // в разделе этого статуса.
-      return own.trashed !== true ? section : {}
+      // computeVisible оставляет избранное и при своём статусе ({ ...base, status }).
+      return own.favorite !== true ? section : {}
     default:
       return section
   }
@@ -76,10 +70,9 @@ export function currentSearchQuery(screen: SearchScreen, categories: readonly Ca
   return composeQuery(screen.query, filter, categories, at, { relativeDates: !screen.customDates })
 }
 
-/** Раздел, заданный самим запросом: is:trash → 'trash'; ровно один статус → его раздел; is:fav → 'favorites'; иначе null. */
+/** Раздел, заданный самим запросом: ровно один статус → его раздел (is:trash — корзина, archive); is:fav → 'favorites'; иначе null. */
 export function viewForQuery(query: string, now?: number): View | null {
   const filter = parseQuery(query ?? '', now ?? Date.now()).filter
-  if (filter.trashed === true) return 'trash'
   const statuses: ItemStatus[] =
     filter.status === undefined ? [] : Array.isArray(filter.status) ? filter.status : [filter.status]
   if (statuses.length === 1) return statuses[0]

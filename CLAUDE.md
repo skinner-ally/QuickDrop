@@ -115,6 +115,11 @@ v3 схему не меняет, её upgrade переносит `positions` с�
 - `Item.tags` — нижний регистр, без `#`, без дублей. Отдельной таблицы тегов нет: теги выводятся из записей.
 - `Item.links` — двунаправленные связи, целостность держит репозиторий.
 - `Item.source`: `manual | paste | drop | import | demo | extension | share`.
+- **Статус идеи.** `Item.ideaStatus?: IdeaStatus` — `'new' | 'active' | 'done' | 'later'` («Новая», «В работе», «Сделана», «Отложена»;
+  `IDEA_STATUSES`, `IDEA_STATUS_LABEL`, `ideaStatusOf(item)` в `types.ts`). Нет поля у идеи — «новая»; «новая» не пишется
+  (`updateItem` сбрасывает поле при `undefined`, оно в `CLEARABLE_FIELDS`). Поле хранится и после смены типа, но статус есть
+  только у идей. Не индексируется (схема Dexie не меняется), `sanitizeItem` отбрасывает «new» и мусор.
+  `ItemFilter.ideaStatuses` — любой из статусов, записи других типов не проходят, пустой массив — без ограничения.
 - Бинарники — в таблице `files` (`blob` + `thumb` для изображений), запись ссылается через `fileId`.
 - **Распознанный текст.** `Item.ocrText` — текст вложения (слой PDF или распознанный моделью со зрением), участвует
   в поиске и сниппетах, в экспорте Markdown («Распознанный текст») и в резервной копии. `Item.ocrAt` — когда текст
@@ -232,8 +237,10 @@ resolveCategoryName(name, categories) / resolveQueryFilter(parsed, categories) /
 prepareSearchIndex / prepareSearchIndexAsync / isSearchIndexReady / resetSearchIndex / getSearchIndexStats
 ```
 Операторы: `tag:x` `#x` `type:link` `is:fav|inbox|library|archive|untagged|trash` `cat:имя` `has:file|image|link`
+`idea:new|active|done|later` (списком через запятую; `новая`, `"в работе"`, `сделана`, `отложена` и др.)
 `date:` `after:` `before:` (даты: `2026-11-13`, `13.11.2026`, `сегодня`, `вчера`, `неделя`, `месяц`, `год`, …) и русские
-псевдонимы (`тег`, `тип`, `кат`, `дата`, `после`, `до`, `корзина` и др. — таблицы в `search/query.ts`).
+псевдонимы (`тег`, `тип`, `кат`, `идея`, `дата`, `после`, `до`, `корзина` и др. — таблицы в `search/query.ts`).
+`composeQuery` пересекает типы и статусы идей панели с `type:`/`idea:` строки, как на экране; при пустом пересечении побеждает строка.
 Поиск: префиксный + нечёткий, регистронезависимый, `ё`=`е`, по полям title/content/url/tags/fileName/linkMeta/
 категория/`ocrText` (вес 1, сверка по `ocrAt`). Индекс кэшируется в модуле и обновляется инкрементально.
 
@@ -426,6 +433,8 @@ src/components/layout/ThemeProvider.tsx ThemeProvider, useTheme() (тема), us
 src/views/*View.tsx                    без пропсов (ItemsView — общий список раздела)
 ```
 Ссылки в UI открывать и картинки по URL показывать только через `safeLinkUrl` / `safeImageUrl`.
+Статус идеи: в `ItemDetail` — выпадающий список рядом со сменой типа (только у идей), в `ItemCard` — бейдж (кроме «Новая»),
+в `FilterBar` — ряд статусов, пока выбран тип «Идеи»; снятие типа сбрасывает статусы (`typesPatch`).
 
 ## Горячие клавиши (внутри открытого приложения)
 

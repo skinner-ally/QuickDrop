@@ -95,7 +95,7 @@ export function CategorySelect({
             placeholder={allowCreate ? 'Найти или создать' : 'Найти категорию'}
             aria-label="Поиск категории"
           />
-          <CommandList>
+          <CommandList className="max-h-[min(18rem,calc(var(--available-height)-3rem))]">
             {!canCreate && <CommandEmpty>Ничего не найдено</CommandEmpty>}
             <CommandGroup>
               <CommandItem value={NONE} keywords={['без категории']} onSelect={() => choose(null)}>

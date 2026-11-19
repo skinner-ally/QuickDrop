@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { addTags, setCategory } from '@/db/repo'
-import { actArchive, actDelete, actPurgeAsk, actRestoreFromTrash, actToLibrary, actUnarchive } from '@/lib/actions'
+import { actDelete, actPurgeAsk, actRestoreFromTrash, actToLibrary } from '@/lib/actions'
 import { describeError } from '@/lib/errors'
 import { useSelection } from '@/store/selection'
 import { CategorySelect } from './CategorySelect'
@@ -21,7 +21,7 @@ function plural(n: number): string {
 
 /**
  * Панель массовых действий: показывается, когда выбрана хотя бы одна запись.
- * trashed — в выдаче записи из корзины (раздел «Корзина» или is:trash): только «Восстановить» и «Удалить навсегда».
+ * trashed — в выдаче записи из корзины (раздел «Корзина» или is:trash): «Восстановить», категория, теги, «Удалить навсегда».
  */
 export function BulkBar({ variant, trashed = false }: { variant: ItemVariant; trashed?: boolean }) {
   const selected = useSelection((s) => s.ids)
@@ -51,45 +51,9 @@ export function BulkBar({ variant, trashed = false }: { variant: ItemVariant; tr
     }
   }
 
-  const trashActions = (
+  // Категория и теги — и в корзине: с 0.2.5 запись в корзине правится как обычная.
+  const organize = (
     <>
-      <Button variant="ghost" size="sm" className="pointer-coarse:h-9" onClick={() => void actRestoreFromTrash(ids)} aria-label="Восстановить">
-        <Icon name="undo" className="size-4" />
-        <span className="hidden sm:inline">Восстановить</span>
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="pointer-coarse:h-9 hover:text-destructive"
-        onClick={() => void actPurgeAsk(ids)}
-        aria-label="Удалить навсегда"
-      >
-        <Icon name="trash" className="size-4" />
-        <span className="hidden sm:inline">Удалить навсегда</span>
-      </Button>
-    </>
-  )
-
-  const liveActions = (
-    <>
-      {variant === 'inbox' && (
-        <Button variant="ghost" size="sm" className="pointer-coarse:h-9" onClick={() => void actToLibrary(ids)} aria-label="В базу знаний">
-          <Icon name="book-marked" className="size-4" />
-          <span className="hidden sm:inline">В базу знаний</span>
-        </Button>
-      )}
-      {variant === 'archive' ? (
-        <Button variant="ghost" size="sm" className="pointer-coarse:h-9" onClick={() => void actUnarchive(ids)} aria-label="Вернуть из архива">
-          <Icon name="archive-restore" className="size-4" />
-          <span className="hidden sm:inline">Вернуть</span>
-        </Button>
-      ) : (
-        <Button variant="ghost" size="sm" className="pointer-coarse:h-9" onClick={() => void actArchive(ids)} aria-label="В архив">
-          <Icon name="archive" className="size-4" />
-          <span className="hidden sm:inline">В архив</span>
-        </Button>
-      )}
-
       <CategorySelect
         value={null}
         onChange={(id) => void applyCategory(id)}
@@ -112,16 +76,47 @@ export function BulkBar({ variant, trashed = false }: { variant: ItemVariant; tr
           </div>
         </PopoverContent>
       </Popover>
+    </>
+  )
 
+  const trashActions = (
+    <>
+      <Button variant="ghost" size="sm" className="pointer-coarse:h-9" onClick={() => void actRestoreFromTrash(ids)} aria-label="Восстановить">
+        <Icon name="undo" className="size-4" />
+        <span className="hidden sm:inline">Восстановить</span>
+      </Button>
+      {organize}
+      <Button
+        variant="ghost"
+        size="sm"
+        className="pointer-coarse:h-9 hover:text-destructive"
+        onClick={() => void actPurgeAsk(ids)}
+        aria-label="Удалить навсегда"
+      >
+        <Icon name="trash" className="size-4" />
+        <span className="hidden sm:inline">Удалить навсегда</span>
+      </Button>
+    </>
+  )
+
+  const liveActions = (
+    <>
+      {variant === 'inbox' && (
+        <Button variant="ghost" size="sm" className="pointer-coarse:h-9" onClick={() => void actToLibrary(ids)} aria-label="В базу знаний">
+          <Icon name="book-marked" className="size-4" />
+          <span className="hidden sm:inline">В базу знаний</span>
+        </Button>
+      )}
+      {organize}
       <Button
         variant="ghost"
         size="sm"
         className="pointer-coarse:h-9 hover:text-destructive"
         onClick={() => void actDelete(ids)}
-        aria-label="Удалить выбранные"
+        aria-label="В корзину"
       >
         <Icon name="trash" className="size-4" />
-        <span className="hidden sm:inline">Удалить</span>
+        <span className="hidden sm:inline">В корзину</span>
       </Button>
     </>
   )

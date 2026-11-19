@@ -29,7 +29,7 @@ function LanguageSelect({ item }: { item: Item }) {
           {(v: string) => (v === PLAIN ? 'Без подсветки' : (LANGUAGES.find((l) => l.id === v)?.label ?? v))}
         </SelectValue>
       </SelectTrigger>
-      <SelectContent alignItemWithTrigger={false} align="start" className="max-h-72 w-auto min-w-40">
+      <SelectContent alignItemWithTrigger={false} align="start" className="max-h-[min(18rem,var(--available-height))] w-auto min-w-40">
         <SelectItem value={PLAIN}>Без подсветки</SelectItem>
         {LANGUAGES.map((l) => (
           <SelectItem key={l.id} value={l.id}>
@@ -121,7 +121,7 @@ export function ItemContent({ item, readOnly }: { item: Item; readOnly?: boolean
     case 'image':
       return (
         <div className="flex flex-col gap-3">
-          <FileBlock item={item} />
+          <FileBlock item={item} readOnly={readOnly} />
           <OcrBlock key={item.id} item={item} readOnly={readOnly} />
           <MarkdownContent
             item={item}

@@ -1,4 +1,5 @@
 import Dexie, { type EntityTable, type Table } from 'dexie'
+import { migrateToArchiveTrash } from '@/lib/archiveTrash'
 import { markLegacyGridUpgraded, upgradeLegacyPoint } from '@/lib/legacyGrid'
 import { settleLinkMeta } from '@/lib/normalize'
 import { isCaptureWindow } from '@/lib/platform'
@@ -80,6 +81,19 @@ export class QuickDropDB extends Dexie {
             p.y = next.y
           })
         markLegacyGridUpgraded()
+      })
+    // 0.2.5: архив стал корзиной с автоочисткой. Прежняя корзина (deletedAt) переезжает туда же,
+    // срок у её записей идёт от удаления; у архива — с момента обновления (lib/archiveTrash).
+    this.version(4)
+      .stores({})
+      .upgrade(async (tx) => {
+        const now = Date.now()
+        await tx
+          .table<Item, string>('items')
+          .toCollection()
+          .modify((item) => {
+            migrateToArchiveTrash(item, now)
+          })
       })
     // Мини-окно открывает ту же базу, пока главное окно, возможно, ещё ждёт заголовок ссылки:
     // его 'pending' не прерванный, а живой — завершать его может только главное окно.

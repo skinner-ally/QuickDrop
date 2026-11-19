@@ -72,9 +72,15 @@ export interface Item {
   /** id связанных записей. Связи двунаправленные — поддерживаются репозиторием. */
   links: string[]
 
+  /** 'archive' — запись в корзине (с 0.2.5 раздел «Архив» называется «Корзина» и очищается через trashDays). */
   status: ItemStatus
-  /** Статус до архивации — чтобы «Вернуть из архива» возвращало туда же. */
+  /** Статус до корзины — чтобы «Восстановить» возвращало туда же. */
   prevStatus?: Exclude<ItemStatus, 'archive'>
+  /**
+   * Когда запись попала в корзину (status = 'archive'); от него считается автоочистка (trashDays). Ставит и снимает
+   * repo.setStatus/unarchive; у записи вне корзины поля нет.
+   */
+  archivedAt?: number
   /** 0 | 1, а не boolean: IndexedDB не индексирует boolean. */
   favorite: 0 | 1
 
@@ -112,7 +118,10 @@ export interface Item {
    * Ручная кнопка «Распознать» работает. Пишет только repo.markVisionAutoSkip; updatedAt не меняется.
    */
   ocrAutoSkipAt?: number
-  /** С какого момента запись в корзине. Поля нет — запись не в корзине. status, prevStatus и links не меняются. */
+  /**
+   * Прежняя корзина (до 0.2.5). Новые записи это поле не получают: обновление базы (Dexie v4) и импорт копии
+   * переводят такие записи в status 'archive' с archivedAt = deletedAt. Код чтения оставлен для старых копий.
+   */
   deletedAt?: number
 }
 
@@ -241,6 +250,15 @@ export interface Settings {
   extPort: number
   /** Секрет для расширения браузера; создаётся при первом включении. */
   extToken: string
+
+  /** Приём записей с телефона из облачного ящика (Tauri): QuickDrop сам опрашивает ящик по адресу mailboxUrl. */
+  mailboxEnabled: boolean
+  /** Адрес ящика (Cloudflare Worker), только origin. */
+  mailboxUrl: string
+  /** Токен ПК: читает и удаляет записи в ящике (телефон хранит другой токен — он только кладёт). */
+  mailboxToken: string
+  /** Закрытый ключ ПК (JWK как строка): открывает записи, запечатанные ящиком. Не покидает компьютер. */
+  mailboxKey: string
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -270,6 +288,10 @@ export const DEFAULT_SETTINGS: Settings = {
   extEnabled: false,
   extPort: 47821,
   extToken: '',
+  mailboxEnabled: false,
+  mailboxUrl: '',
+  mailboxToken: '',
+  mailboxKey: '',
 }
 
 export interface MetaRecord {

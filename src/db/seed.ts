@@ -189,6 +189,8 @@ function buildItems(now: number): Item[] {
       createdAt,
       updatedAt: createdAt + Math.min(age / 4, 2 * DAY),
       processedAt: isLib ? createdAt + Math.min(age / 2, 6 * HOUR) : undefined,
+      // Демо-корзина: срок автоочистки идёт с момента засева, а не от давней даты создания.
+      archivedAt: rest.status === 'archive' ? now : undefined,
       ...rest,
       id: id(n),
       tags: normalizeTags(rest.tags ?? []),
@@ -320,6 +322,10 @@ const CLEARED_SETTINGS: ReadonlyArray<keyof Settings> = [
   'aiAutoOcrSince',
   'extEnabled',
   'extToken',
+  'mailboxEnabled',
+  'mailboxUrl',
+  'mailboxToken',
+  'mailboxKey',
 ]
 
 export async function clearAllData(): Promise<void> {

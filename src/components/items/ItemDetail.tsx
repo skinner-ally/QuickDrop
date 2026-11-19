@@ -10,7 +10,6 @@ import {
 import { useDayKey, useItem, useItemsWithTrash } from '@/hooks/useItems'
 import { useSettings } from '@/db/settings'
 import {
-  actArchive,
   actPurgeAsk,
   actRestoreFromTrash,
   actToLibrary,
@@ -19,6 +18,7 @@ import {
 } from '@/lib/actions'
 import { formatDateTime, TYPE_LABEL } from '@/lib/itemTitle'
 import { trashPurgeNote } from '@/lib/trash'
+import { isInTrash, trashedAtOf } from '@/lib/archiveTrash'
 import { cn } from '@/lib/utils'
 import { useUi } from '@/store/ui'
 import {
@@ -47,7 +47,7 @@ import { TypeIcon } from './TypeIcon'
 const STATUS_LABEL: Record<ItemStatus, string> = {
   inbox: 'Входящие',
   library: 'База знаний',
-  archive: 'Архив',
+  archive: 'Корзина',
 }
 
 const SOURCE_LABEL: Record<ItemSource, string> = {
@@ -138,18 +138,15 @@ function PrimaryAction({ item }: { item: Item }) {
       </Button>
     )
   }
-  if (item.status === 'library') {
+  if (item.status === 'archive') {
     return (
-      <Button size="sm" variant="outline" className="pointer-coarse:h-9" onClick={() => void actArchive(item.id)}>
-        В архив
+      <Button size="sm" variant="outline" className="pointer-coarse:h-9" onClick={() => void actUnarchive(item.id)}>
+        Восстановить
       </Button>
     )
   }
-  return (
-    <Button size="sm" variant="outline" className="pointer-coarse:h-9" onClick={() => void actUnarchive(item.id)}>
-      Вернуть
-    </Button>
-  )
+  // У записи в базе главного действия в шапке нет: «В корзину» — в меню «…» и клавишей Del (шапка не перегружена).
+  return null
 }
 
 function TimeValue({ ts }: { ts: number }) {
@@ -164,7 +161,8 @@ function Meta({ item }: { item: Item }) {
     ['Изменено', <TimeValue ts={item.updatedAt} />],
   ]
   if (item.processedAt) rows.push(['Обработано', <TimeValue ts={item.processedAt} />])
-  if (item.deletedAt !== undefined) rows.push(['Удалено', <TimeValue ts={item.deletedAt} />])
+  const trashedAt = trashedAtOf(item)
+  if (trashedAt !== undefined) rows.push(['В корзине с', <TimeValue ts={trashedAt} />])
   rows.push(['Источник', SOURCE_LABEL[item.source] ?? item.source])
   return (
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
@@ -178,10 +176,11 @@ function Meta({ item }: { item: Item }) {
   )
 }
 
+/** Плашка записи в корзине: когда попала и когда удалится; «Удалить навсегда». */
 function TrashNote({ item }: { item: Item }) {
   const trashDays = useSettings()?.trashDays ?? DEFAULT_SETTINGS.trashDays
   useDayKey() // остаток дней пересчитывается при смене суток
-  const deletedAt = item.deletedAt as number
+  const deletedAt = trashedAtOf(item) ?? Date.now()
   // Дата и остаток считаются от одного «сейчас» и по календарным суткам (см. trashPurgeNote).
   const purge = trashPurgeNote(deletedAt, trashDays, Date.now())
   return (
@@ -190,7 +189,7 @@ function TrashNote({ item }: { item: Item }) {
       className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-border bg-muted/50 p-2 text-2sm px-well"
     >
       <p className="min-w-0 flex-1">
-        Запись в корзине. Удалена {formatDateTime(deletedAt)}.{purge && ` ${purge}`}
+        Запись в корзине с {formatDateTime(deletedAt)}.{purge && ` ${purge}`}
       </p>
       <Button
         variant="ghost"
@@ -204,22 +203,27 @@ function TrashNote({ item }: { item: Item }) {
   )
 }
 
+/** Раздел записи (Входящие / База знаний / Корзина) — подписью рядом с типом: не кнопка, поэтому без рамки. */
+function StatusChip({ item }: { item: Item }) {
+  return (
+    <span className="inline-flex h-7 min-w-0 items-center gap-1.5 text-2sm text-muted-foreground">
+      <span aria-hidden>·</span>
+      <span className="truncate">{isInTrash(item) ? 'Корзина' : STATUS_LABEL[item.status]}</span>
+    </span>
+  )
+}
+
 function DetailBody({ item, onClose }: { item: Item; onClose: () => void }) {
+  // Прежняя корзина (deletedAt; только запись из старой копии до переноса) — только чтение.
   const trashed = item.deletedAt !== undefined
   return (
     <div className="@container flex h-full min-h-0 flex-col bg-background">
+      {/* В шапке — только действия; тип, статус идеи и раздел — внизу, рядом с категорией и тегами. */}
       <header className="sticky top-0 z-10 flex shrink-0 items-center gap-1 border-b border-border bg-background px-2 py-1.5 pixel:gap-1.5 pixel:border-b-2 pixel:px-0.5 pixel:pt-0.5 pixel:pb-2">
         <Button variant="ghost" size="icon-sm" aria-label="Назад" onClick={onClose} className="pointer-coarse:size-9 md:hidden px-btn pixel:size-7.5 pixel:max-md:size-9 pixel:pointer-coarse:size-9">
           <Icon name="arrow-left" className="size-4" />
         </Button>
-        {/* Запас p-1 при -m-1: обводка фокуса выходит за кнопку на 2-4px и иначе срезается overflow-hidden. */}
-        <div className="-m-1 flex min-w-0 flex-1 items-center gap-1 overflow-hidden p-1">
-          <TypeSwitch item={item} readOnly={trashed} />
-          <IdeaStatusSwitch item={item} readOnly={trashed} />
-          <span className="hidden h-5 min-w-0 items-center rounded-md bg-muted px-1.5 text-xs text-muted-foreground @[26rem]:inline-flex px-chip pixel:h-auto pixel:min-h-6">
-            <span className="truncate">{trashed ? 'В корзине' : STATUS_LABEL[item.status]}</span>
-          </span>
-        </div>
+        <div className="min-w-0 flex-1" />
         {trashed ? (
           <Button size="sm" variant="outline" className="pointer-coarse:h-9" onClick={() => void actRestoreFromTrash(item.id)}>
             Восстановить
@@ -247,14 +251,19 @@ function DetailBody({ item, onClose }: { item: Item; onClose: () => void }) {
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="flex flex-col gap-5 px-4 pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pixel:gap-3.5 pixel:px-2 pixel:pt-2.5">
-          {trashed && <TrashNote item={item} />}
+          {isInTrash(item) && <TrashNote item={item} />}
           <TitleField item={item} readOnly={trashed} />
           <ItemContent item={item} readOnly={trashed} />
           <AiSummary item={item} />
 
-          {trashed ? (
-            (item.categoryId || item.tags.length > 0) && (
-              <section className="flex flex-col gap-2" aria-label="Организация">
+          <section className="flex flex-col gap-2" aria-label="Организация">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <TypeSwitch item={item} readOnly={trashed} />
+              <IdeaStatusSwitch item={item} readOnly={trashed} />
+              <StatusChip item={item} />
+            </div>
+            {trashed ? (
+              <>
                 {item.categoryId && (
                   <div>
                     <CategoryBadge categoryId={item.categoryId} size="md" />
@@ -267,22 +276,22 @@ function DetailBody({ item, onClose }: { item: Item; onClose: () => void }) {
                     ))}
                   </div>
                 )}
-              </section>
-            )
-          ) : (
-            <section className="flex flex-col gap-2" aria-label="Организация">
-              <CategorySelect
-                allowCreate
-                value={item.categoryId}
-                onChange={(categoryId) => void saveItem(item.id, { categoryId })}
-              />
-              <TagInput
-                value={item.tags}
-                placeholder="Добавить теги"
-                onChange={(tags) => void saveTags(item.id, item.tags, tags)}
-              />
-            </section>
-          )}
+              </>
+            ) : (
+              <>
+                <CategorySelect
+                  allowCreate
+                  value={item.categoryId}
+                  onChange={(categoryId) => void saveItem(item.id, { categoryId })}
+                />
+                <TagInput
+                  value={item.tags}
+                  placeholder="Добавить теги"
+                  onChange={(tags) => void saveTags(item.id, item.tags, tags)}
+                />
+              </>
+            )}
+          </section>
 
           <LinkedItems item={item} readOnly={trashed} />
           {!trashed && <AiSuggest item={item} />}

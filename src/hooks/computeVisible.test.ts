@@ -78,7 +78,8 @@ describe('computeVisible', () => {
   })
 })
 
-describe('computeVisible — корзина', () => {
+// Прежняя корзина (deletedAt): такие записи бывают только из старой копии до переноса; фильтр trashed остался.
+describe('computeVisible — прежняя корзина (deletedAt)', () => {
   const live = mk({ title: 'alpha живая', status: 'inbox' })
   const lib = mk({ title: 'beta', status: 'library', tags: ['x'], favorite: 1 })
   const goneInbox = mk({ title: 'alpha удалённая', status: 'inbox', tags: ['x'], deletedAt: 5000 })
@@ -120,28 +121,52 @@ describe('computeVisible — корзина', () => {
     // Статус из запроса сужает и корзину.
     expect(ids(computeVisible(all, cats, { trashed: true }, {}, 'is:library', 'newest'))).toEqual([goneLib.id])
   })
+})
 
-  it('is:trash из раздела «Входящие» снимает статус раздела', () => {
+// С 0.2.5 корзина — это status 'archive' (бывший архив) с отметкой archivedAt.
+describe('computeVisible — корзина (status archive)', () => {
+  const live = mk({ title: 'alpha живая', status: 'inbox' })
+  const lib = mk({ title: 'beta', status: 'library', tags: ['x'], favorite: 1 })
+  const binInbox = mk({ title: 'alpha выброшенная', status: 'archive', prevStatus: 'inbox', tags: ['x'], archivedAt: 5000 })
+  const binLib = mk({ title: 'gamma выброшенная', status: 'archive', prevStatus: 'library', favorite: 1, archivedAt: 6000 })
+  const legacy = mk({ title: 'alpha прежняя корзина', status: 'library', deletedAt: 7000 })
+  const all = [live, lib, binInbox, binLib, legacy]
+
+  it('раздел «Корзина» (base { status: archive }) показывает её записи; прежняя корзина не видна', () => {
+    const trash = computeVisible(all, cats, { status: 'archive' }, {}, '', 'newest')
+    expect(ids(trash)).toEqual([binLib.id, binInbox.id])
+    expect(trash.total).toBe(2)
+    expect(ids(computeVisible(all, cats, { status: 'archive' }, {}, 'alpha', 'newest'))).toEqual([binInbox.id])
+    expect(ids(computeVisible(all, cats, { status: 'archive' }, { tags: ['x'] }, '', 'newest'))).toEqual([binInbox.id])
+    // во «Входящих» корзины нет
+    expect(ids(computeVisible(all, cats, { status: 'inbox' }, {}, 'alpha', 'newest'))).toEqual([live.id])
+  })
+
+  it('is:trash из раздела «Входящие» — то же, что is:archive: статус раздела заменяется', () => {
     const r = computeVisible(all, cats, { status: 'inbox' }, {}, 'is:trash', 'oldest')
-    expect(ids(r)).toEqual([goneInbox.id, goneLib.id])
+    expect(ids(r)).toEqual([binInbox.id, binLib.id])
     expect(r.total).toBe(2)
 
-    // Статус, названный в самом запросе, действует.
-    const onlyLib = computeVisible(all, cats, { status: 'inbox' }, {}, 'is:trash is:library', 'oldest')
-    expect(ids(onlyLib)).toEqual([goneLib.id])
-    expect(onlyLib.total).toBe(1)
+    // Статус, названный рядом, добавляется (как is:archive is:library).
+    const withLib = computeVisible(all, cats, { status: 'inbox' }, {}, 'is:trash is:library', 'oldest')
+    expect(ids(withLib)).toEqual([lib.id, binInbox.id, binLib.id])
+    expect(withLib.total).toBe(3)
 
-    expect(ids(computeVisible(all, cats, { status: 'inbox' }, {}, 'is:trash gamma', 'oldest'))).toEqual([goneLib.id])
-    // Из «Избранного» — тоже вся корзина, а не только избранные записи в ней.
-    expect(ids(computeVisible(all, cats, { favorite: true }, {}, 'is:корзина', 'oldest'))).toEqual([goneInbox.id, goneLib.id])
+    expect(ids(computeVisible(all, cats, { status: 'inbox' }, {}, 'is:trash gamma', 'oldest'))).toEqual([binLib.id])
+    // Из «Избранного» — избранное остаётся: избранные записи в корзине.
+    expect(ids(computeVisible(all, cats, { favorite: true }, {}, 'is:корзина', 'oldest'))).toEqual([binLib.id])
     // Фильтры интерфейса продолжают действовать.
-    expect(ids(computeVisible(all, cats, { status: 'inbox' }, { tags: ['x'] }, 'is:trash', 'oldest'))).toEqual([goneInbox.id])
+    expect(ids(computeVisible(all, cats, { status: 'inbox' }, { tags: ['x'] }, 'is:trash', 'oldest'))).toEqual([binInbox.id])
   })
 
   it('вход в корзину и is:trash не перестраивают индекс поиска', () => {
     resetSearchIndex()
     const many = Array.from({ length: 200 }, (_, i) =>
-      mk({ title: `react ${i}`, status: i % 2 ? 'inbox' : 'library', ...(i % 4 === 0 ? { deletedAt: 9000 + i } : {}) }),
+      mk({
+        title: `react ${i}`,
+        status: i % 4 === 0 ? 'archive' : i % 2 ? 'inbox' : 'library',
+        ...(i % 4 === 0 ? { archivedAt: 9000 + i } : {}),
+      }),
     )
     prepareSearchIndex(many, cats)
     expect(getSearchIndexStats()).toMatchObject({ size: 200, rebuilt: true })
@@ -149,14 +174,14 @@ describe('computeVisible — корзина', () => {
     expect(computeVisible(many, cats, { status: 'inbox' }, {}, 'react', 'newest').hits).toHaveLength(100)
     expect(getSearchIndexStats()).toMatchObject({ size: 200, added: 0, replaced: 0, discarded: 0, rebuilt: false })
 
-    const trash = computeVisible(many, cats, { trashed: true }, {}, 'react', 'newest')
+    const trash = computeVisible(many, cats, { status: 'archive' }, {}, 'react', 'newest')
     expect(trash.hits).toHaveLength(50)
     expect(trash.total).toBe(50)
-    expect(trash.hits.every((h) => h.item.deletedAt !== undefined)).toBe(true)
+    expect(trash.hits.every((h) => h.item.status === 'archive')).toBe(true)
     expect(getSearchIndexStats()).toMatchObject({ size: 200, added: 0, replaced: 0, discarded: 0, rebuilt: false })
 
     expect(computeVisible(many, cats, { status: 'inbox' }, {}, 'react is:trash', 'newest').hits).toHaveLength(50)
-    expect(computeVisible(many, cats, {}, {}, 'react', 'newest').hits).toHaveLength(150)
+    expect(computeVisible(many, cats, {}, {}, 'react', 'newest').hits).toHaveLength(200)
     expect(getSearchIndexStats()).toMatchObject({ size: 200, added: 0, replaced: 0, discarded: 0, rebuilt: false })
   })
 })

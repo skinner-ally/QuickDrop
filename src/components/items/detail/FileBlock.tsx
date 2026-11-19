@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Icon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
-import { actDownload } from '@/lib/actions'
+import { actDownload, actRemoveFile, actReplaceFile } from '@/lib/actions'
 import { formatBytes } from '@/lib/itemTitle'
 import type { Item } from '@/types'
 import { FilePreview } from '../FilePreview'
@@ -30,9 +30,14 @@ function Lightbox({ item, open, onOpenChange }: { item: Item; open: boolean; onO
   )
 }
 
-/** Файл или изображение: предпросмотр, сведения и скачивание. */
-export function FileBlock({ item }: { item: Item }) {
+/**
+ * Файл или изображение: предпросмотр, сведения и скачивание; «Заменить» (выбор файла) и «Убрать файл» — с «Отменить».
+ * Перетаскивания на блок нет: на весь экран при этом висит «Отпустите, чтобы добавить», и брошенный ради новой записи
+ * файл молча заменял бы вложение. readOnly — запись из старой корзины: только просмотр и скачивание.
+ */
+export function FileBlock({ item, readOnly = false }: { item: Item; readOnly?: boolean }) {
   const [zoom, setZoom] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
   const isImage = item.type === 'image'
   const info = [
     item.fileName,
@@ -40,6 +45,9 @@ export function FileBlock({ item }: { item: Item }) {
     item.mimeType,
   ].filter(Boolean)
 
+  const replace = (file: File | undefined) => {
+    if (file) void actReplaceFile(item, file)
+  }
   return (
     <div className="flex flex-col gap-2">
       {isImage ? (
@@ -55,12 +63,40 @@ export function FileBlock({ item }: { item: Item }) {
         <FilePreview item={item} variant="full" />
       )}
       {isImage && <Lightbox item={item} open={zoom} onOpenChange={setZoom} />}
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1 basis-40 truncate text-xs text-muted-foreground">
           {isImage ? info.join(' · ') : item.mimeType}
         </div>
+        {!readOnly && (
+          <>
+            <input
+              ref={input}
+              type="file"
+              className="hidden"
+              tabIndex={-1}
+              aria-hidden
+              onChange={(e) => {
+                replace(e.target.files?.[0])
+                e.target.value = ''
+              }}
+            />
+            <Button variant="ghost" size="sm" className="pointer-coarse:h-9" onClick={() => input.current?.click()}>
+              <Icon name="upload" className="size-4" />
+              Заменить
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="hover:text-destructive pointer-coarse:h-9"
+              onClick={() => void actRemoveFile(item)}
+            >
+              <Icon name="x" className="size-4" />
+              Убрать файл
+            </Button>
+          </>
+        )}
         {isImage && (
-          <Button variant="outline" size="sm" onClick={() => void actDownload(item)}>
+          <Button variant="outline" size="sm" className="pointer-coarse:h-9" onClick={() => void actDownload(item)}>
             <Icon name="download" className="size-4" />
             Скачать
           </Button>

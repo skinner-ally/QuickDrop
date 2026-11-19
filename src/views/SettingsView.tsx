@@ -6,6 +6,7 @@ import { BackupSection } from './settings/BackupSection'
 import { CategoriesSection } from './settings/CategoriesSection'
 import { DataSection } from './settings/DataSection'
 import { LinksSection } from './settings/LinksSection'
+import { PhoneSection } from './settings/PhoneSection'
 import { QuickCaptureSection } from './settings/QuickCaptureSection'
 import { ShortcutsSection } from './settings/ShortcutsSection'
 import { TagsSection } from './settings/TagsSection'
@@ -25,6 +26,7 @@ export function SettingsView() {
             <AiSection settings={settings} />
             <ShortcutsSection />
             <QuickCaptureSection settings={settings} />
+            <PhoneSection settings={settings} />
             <DataSection />
             <BackupSection settings={settings} />
             <AboutSection />

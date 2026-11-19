@@ -29,6 +29,7 @@ import { cn } from '@/lib/utils'
 import type { CaptureDraft } from '@/store/ui'
 import { ITEM_TYPES } from '@/types'
 import type { AiMeta, Item, ItemSource, ItemType, NewItemInput } from '@/types'
+import { LIBRARY_TOGGLE_INITIAL, readLibraryToggle, setLibraryToggleByUser, syncLibraryToggle, type LibraryToggle } from './libraryToggle'
 
 const DRAFT_KEY = 'quickdrop:capture-draft'
 /** Пауза ввода, после которой черновик пишется в sessionStorage. */
@@ -46,6 +47,8 @@ interface DraftSnapshot {
   manualType: ItemType | null
   /** Описание от ИИ (ещё не сохранённое); у старых черновиков поля нет. */
   aiSummary?: string
+  /** «Сразу в базу знаний» с признаком «тронут руками»; у старых черновиков поля нет. */
+  library?: LibraryToggle
 }
 
 interface FileEntry {
@@ -67,6 +70,7 @@ function readDraft(): DraftSnapshot | null {
       categoryId: typeof d.categoryId === 'string' ? d.categoryId : null,
       manualType: ITEM_TYPES.includes(d.manualType as ItemType) ? (d.manualType as ItemType) : null,
       aiSummary: typeof d.aiSummary === 'string' ? d.aiSummary : '',
+      library: readLibraryToggle(d.library),
     }
   } catch {
     return null
@@ -200,7 +204,11 @@ export function CaptureForm({
   const [categoryId, setCategoryId] = useState<string | null>(initial.restored?.categoryId ?? null)
   const [tags, setTags] = useState<string[]>(initial.restored?.tags ?? [])
   const [files, setFiles] = useState<FileEntry[]>(() => acceptFiles(initial.d?.files ?? [], initial.d?.source ?? 'drop'))
-  const [toLibrary, setToLibrary] = useState(false)
+  const [library, setLibrary] = useState<LibraryToggle>(initial.restored?.library ?? LIBRARY_TOGGLE_INITIAL)
+  // Категория или теги включают «Сразу в базу знаний» сами (правка состояния в рендере, без лишнего кадра).
+  const syncedLibrary = syncLibraryToggle(library, !!categoryId || tags.length > 0)
+  if (syncedLibrary !== library) setLibrary(syncedLibrary)
+  const toLibrary = syncedLibrary.on
   const [favorite, setFavorite] = useState(false)
   const [saving, setSaving] = useState(false)
   const [restored, setRestored] = useState(!!initial.restored)
@@ -293,10 +301,10 @@ export function CaptureForm({
   }, [initial.preserved])
 
   useEffect(() => {
-    draftRef.current = text.trim() ? { text, title, tags, categoryId, manualType, aiSummary } : null
+    draftRef.current = text.trim() ? { text, title, tags, categoryId, manualType, aiSummary, library } : null
     const t = window.setTimeout(persistDraft, DRAFT_DELAY)
     return () => window.clearTimeout(t)
-  }, [text, title, tags, categoryId, manualType, aiSummary, persistDraft])
+  }, [text, title, tags, categoryId, manualType, aiSummary, library, persistDraft])
 
   useEffect(() => {
     const onVisibility = () => {
@@ -338,7 +346,7 @@ export function CaptureForm({
         setConfirmClose(!confirmClose)
         return false
       }
-      if (!initial.preserved) writeDraft(hasText ? { text, title, tags, categoryId, manualType, aiSummary } : null)
+      if (!initial.preserved) writeDraft(hasText ? { text, title, tags, categoryId, manualType, aiSummary, library } : null)
       return true
     }
     return () => {
@@ -368,7 +376,7 @@ export function CaptureForm({
   /** «Закрыть» в вопросе: файлы теряются, текстовый черновик сохраняется как при обычном закрытии. */
   function closeWithoutFiles() {
     if (savingRef.current) return
-    if (!initial.preserved) writeDraft(hasText ? { text, title, tags, categoryId, manualType, aiSummary } : null)
+    if (!initial.preserved) writeDraft(hasText ? { text, title, tags, categoryId, manualType, aiSummary, library } : null)
     onClose()
   }
 
@@ -395,6 +403,7 @@ export function CaptureForm({
     setTitle('')
     setTags([])
     setCategoryId(null)
+    setLibrary(LIBRARY_TOGGLE_INITIAL)
     setManualType(null)
     setManualLang(null)
     textRef.current?.focus()
@@ -720,7 +729,7 @@ export function CaptureForm({
           <span id="qc-dup-text" className="flex min-w-0 flex-[1_1_14rem] gap-1">
             <span className="shrink-0">Такая ссылка уже есть:</span>
             <span className="truncate font-medium">{displayTitle(dup)}</span>
-            {dup.status === 'archive' && <span className="shrink-0">(в архиве)</span>}
+            {dup.status === 'archive' && <span className="shrink-0">(в корзине)</span>}
           </span>
           <div className="flex items-center gap-1.5">
             <Button
@@ -752,7 +761,7 @@ export function CaptureForm({
             <SelectTrigger size="sm" className="min-w-36" aria-label="Язык кода">
               <SelectValue placeholder="Не определён" />
             </SelectTrigger>
-            <SelectContent alignItemWithTrigger={false} className="max-h-72">
+            <SelectContent alignItemWithTrigger={false} className="max-h-[min(18rem,var(--available-height))]">
               {LANGUAGES.map((l) => (
                 <SelectItem key={l.id} value={l.id}>
                   {l.label}
@@ -921,7 +930,7 @@ export function CaptureForm({
           <Icon name="star" className={cn(favorite && 'fill-current')} />
         </Button>
         <label className="flex cursor-pointer items-center gap-2 text-2sm text-muted-foreground select-none">
-          <Switch size="sm" checked={toLibrary} onCheckedChange={setToLibrary} aria-label="Сразу в базу знаний" />
+          <Switch size="sm" checked={toLibrary} onCheckedChange={(on) => setLibrary(setLibraryToggleByUser(on))} aria-label="Сразу в базу знаний" />
           Сразу в базу знаний
         </label>
 

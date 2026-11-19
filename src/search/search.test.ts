@@ -757,17 +757,24 @@ describe('parseQuery — даты', () => {
 })
 
 describe('parseQuery — корзина', () => {
-  it('is:trash и синонимы', () => {
-    for (const name of ['trash', 'trashed', 'deleted', 'bin', 'корзина', 'удаленные', 'удалённые', 'TRASH', 'Корзина']) {
-      expect(parseQuery(`is:${name}`), name).toEqual({ text: '', phrases: [], filter: { trashed: true } })
+  it('is:trash и синонимы — с 0.2.5 то же, что is:archive (корзина — это бывший архив)', () => {
+    for (const name of [
+      'trash', 'trashed', 'deleted', 'bin', 'корзина', 'удаленные', 'удалённые', 'TRASH', 'Корзина',
+      'archive', 'archived', 'архив',
+    ]) {
+      expect(parseQuery(`is:${name}`), name).toEqual({ text: '', phrases: [], filter: { status: 'archive' } })
     }
+    // со своим статусом — оба статуса (как is:archive is:inbox)
     expect(parseQuery('is:trash is:inbox react')).toEqual({
       text: 'react',
       phrases: [],
-      filter: { status: 'inbox', trashed: true },
+      filter: { status: ['archive', 'inbox'] },
     })
-    expect(parseQuery('is:trash,fav').filter).toEqual({ favorite: true, trashed: true })
-    expect(parseQuery('react is:inbox').filter.trashed).toBeUndefined()
+    // синонимы не дублируют статус
+    expect(parseQuery('is:trash is:archive is:корзина').filter).toEqual({ status: 'archive' })
+    expect(parseQuery('is:trash,fav').filter).toEqual({ status: 'archive', favorite: true })
+    // флаг прежней корзины запрос больше не ставит
+    for (const q of ['is:trash', 'is:deleted react', 'react is:inbox']) expect(parseQuery(q).filter.trashed, q).toBeUndefined()
   })
 })
 
@@ -781,7 +788,7 @@ describe('resolveQueryFilter', () => {
     expect(filter).not.toBe(parsed.filter)
 
     expect(resolveQueryFilter(parseQuery('cat:работа'), cats)).toEqual({ categoryId: 'c1' })
-    expect(resolveQueryFilter(parseQuery('cat:"мои проекты" is:trash'), cats)).toEqual({ categoryId: 'c2', trashed: true })
+    expect(resolveQueryFilter(parseQuery('cat:"мои проекты" is:trash'), cats)).toEqual({ categoryId: 'c2', status: 'archive' })
     expect(resolveQueryFilter(parseQuery('cat:none type:code'), cats)).toEqual({ categoryId: null, types: ['code'] })
     expect(resolveQueryFilter(parseQuery('cat:"без категории"'), cats)).toEqual({ categoryId: null })
   })
@@ -923,7 +930,6 @@ describe('serializeFilter', () => {
       { status: ['inbox', 'library'] },
       { favorite: true },
       { untagged: true },
-      { trashed: true },
       { types: ['link'] },
       { types: ['file', 'image', 'code'] },
       { categoryId: null },
@@ -949,7 +955,6 @@ describe('serializeFilter', () => {
       {
         status: ['library', 'archive'],
         favorite: true,
-        trashed: true,
         types: ['link', 'code'],
         categoryId: 'c3',
         tags: ['react', 'v1.'],
@@ -959,6 +964,15 @@ describe('serializeFilter', () => {
       { status: 'inbox', untagged: true, categoryId: null, ...relativeRange('month', NOW) },
     ]
     for (const f of filters) expect(roundTrip(f), ser(f)).toEqual(f)
+  })
+
+  it('флаг прежней корзины (trashed) пишется как is:trash и читается уже как корзина-архив', () => {
+    expect(ser({ trashed: true })).toBe('is:trash')
+    expect(roundTrip({ trashed: true })).toEqual({ status: 'archive' })
+    expect(roundTrip({ trashed: true, status: 'library', favorite: true })).toEqual({
+      status: ['library', 'archive'],
+      favorite: true,
+    })
   })
 
   it('точность дат — сутки: границы расширяются, диапазон не сужается', () => {
@@ -1103,20 +1117,26 @@ describe('searchItems — корзина', () => {
   it("trash: 'any' — корзина не проверяется", () => {
     expect(ids(searchItems(all, 'заметка', [], { trash: 'any' })).sort()).toEqual([live.id, gone.id].sort())
     expect(ids(searchItems(all, '', [], { trash: 'any' }))).toEqual([live.id, gone.id, goneLib.id])
-    // within уже отобран вызывающим — is:trash в запросе его не пересматривает.
-    expect(ids(searchItems(all, 'is:trash', [], { trash: 'any', within: [live] }))).toEqual([live.id])
+    // within уже отобран вызывающим; is:trash — статус archive, а не прежняя корзина.
+    expect(searchItems(all, 'is:trash', [], { trash: 'any', within: [live] })).toEqual([])
     expect(ids(searchItems(all, 'отчет', [], { trash: 'any', within: [goneLib] }))).toEqual([goneLib.id])
   })
 
-  it('is:trash в запросе ищет в корзине', () => {
-    expect(ids(searchItems(all, 'is:trash'))).toEqual([gone.id, goneLib.id])
-    expect(ids(searchItems(all, 'заметка is:trash'))).toEqual([gone.id])
-    expect(ids(searchItems(all, 'is:корзина is:library'))).toEqual([goneLib.id])
-    expect(ids(searchItems(all, 'is:trash "удаленная запись"'))).toEqual([gone.id])
-    // Запрос сильнее параметра по умолчанию.
-    expect(ids(searchItems(all, 'is:trash', [], { trash: false }))).toEqual([gone.id, goneLib.id])
+  it('is:trash в запросе ищет в корзине (status archive), прежняя корзина (deletedAt) остаётся скрытой', () => {
+    const binned = makeItem({
+      title: 'Заметка в корзине', content: 'выброшенная запись', status: 'archive', prevStatus: 'library', archivedAt: 7,
+    })
+    const withBin = [...all, binned]
+    expect(ids(searchItems(withBin, 'is:trash'))).toEqual([binned.id])
+    expect(ids(searchItems(withBin, 'is:archive'))).toEqual([binned.id])
+    expect(ids(searchItems(withBin, 'заметка is:trash'))).toEqual([binned.id])
+    expect(ids(searchItems(withBin, 'is:trash "выброшенная запись"'))).toEqual([binned.id])
+    // корзина-архив видна и без is:trash, как прежде архив
+    expect(ids(searchItems(withBin, 'заметка')).sort()).toEqual([live.id, binned.id].sort())
+    // is:корзина is:library — оба статуса; записи прежней корзины не попадают
+    expect(ids(searchItems(withBin, 'is:корзина is:library'))).toEqual([binned.id])
     // within без корзины + is:trash — пусто.
-    expect(searchItems(all, 'is:trash', [], { within: [live] })).toEqual([])
+    expect(searchItems(withBin, 'is:trash', [], { within: [live] })).toEqual([])
   })
 
   it('перенос в корзину и обратно не переиндексирует запись (updatedAt не меняется)', () => {
@@ -1124,10 +1144,15 @@ describe('searchItems — корзина', () => {
     const untouched = { size: 1, added: 0, replaced: 0, discarded: 0, rebuilt: false }
     expect(ids(searchItems([a], 'черновик'))).toEqual([a.id])
 
+    // прежняя корзина (запись из старой копии до переноса)
     const inTrash: Item = { ...a, deletedAt: 10 }
     expect(searchItems([inTrash], 'черновик')).toEqual([])
     expect(getSearchIndexStats()).toMatchObject(untouched)
-    expect(ids(searchItems([inTrash], 'черновик is:trash'))).toEqual([a.id])
+    expect(ids(searchItems([inTrash], 'черновик', [], { trash: true }))).toEqual([a.id])
+    expect(getSearchIndexStats()).toMatchObject(untouched)
+    // нынешняя корзина — смена статуса; при прежнем updatedAt индекс тоже не трогается
+    const binned: Item = { ...a, status: 'archive', archivedAt: 10 }
+    expect(ids(searchItems([binned], 'черновик is:trash'))).toEqual([a.id])
     expect(getSearchIndexStats()).toMatchObject(untouched)
 
     expect(ids(searchItems([a], 'черновик'))).toEqual([a.id])

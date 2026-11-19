@@ -256,10 +256,13 @@ async fn fetch_link_meta(url: String) -> Result<LinkMeta, String> {
     })
 }
 
-/// Итог скачивания для фронтенда: в macOS файл сохраняется без системного интерфейса.
+/// Итог скачивания для фронтенда: файл сохраняется без системного интерфейса (своя панель загрузок WebView2
+/// при обработчике не показывается), поэтому окно само сообщает, куда он лёг.
 #[derive(Clone, Serialize)]
 struct DownloadFinished {
     name: Option<String>,
+    /// Полный путь — для «Показать в папке».
+    path: Option<String>,
     success: bool,
 }
 
@@ -267,8 +270,9 @@ struct DownloadFinished {
 const DOWNLOAD_FINISHED: &str = "download-finished";
 
 /// Обработчик скачиваний (`<a download>`: экспорт копии, «Скачать» у файла).
-/// WKWebView без обработчика отменяет скачивание молча, поэтому в macOS он обязателен.
-/// Путь по умолчанию wry уже подставил: «Загрузки/<имя>», с номером, если имя занято.
+/// WKWebView без обработчика отменяет скачивание молча, поэтому в macOS он обязателен. В Windows без него
+/// WebView2 скачивал сам, но пользователь не видел ни панели, ни уведомления и жал «Скачать» снова (0.2.5).
+/// Путь по умолчанию подставляет движок: «Загрузки/<имя>», с номером, если имя занято.
 fn download_handler<R: tauri::Runtime>(
 ) -> impl Fn(tauri::Webview<R>, tauri::webview::DownloadEvent<'_>) -> bool + Send + Sync + 'static {
     use tauri::webview::DownloadEvent;
@@ -284,10 +288,12 @@ fn download_handler<R: tauri::Runtime>(
             }
             DownloadEvent::Finished { url, path, success } => {
                 let requested = started.lock().ok().and_then(|mut map| map.remove(url.as_str()));
-                let name = path
-                    .or(requested)
+                let full = path.or(requested);
+                let name = full
+                    .as_ref()
                     .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
-                let _ = webview.emit(DOWNLOAD_FINISHED, DownloadFinished { name, success });
+                let path = full.map(|p| p.to_string_lossy().into_owned());
+                let _ = webview.emit(DOWNLOAD_FINISHED, DownloadFinished { name, path, success });
             }
             _ => {}
         }
@@ -310,13 +316,7 @@ fn create_main_window(app: &tauri::App, hidden: bool) -> tauri::Result<()> {
     let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
     // Скрытое окно не забирает ввод при создании (WebView2 переводит фокус даже в невидимое окно).
     let builder = if hidden { builder.visible(false).focused(false) } else { builder };
-    // Windows (WebView2) скачивает сам и показывает свою панель загрузок — его не трогаем.
-    let builder = if cfg!(target_os = "macos") {
-        builder.on_download(download_handler())
-    } else {
-        builder
-    };
-    builder.build()?;
+    builder.on_download(download_handler()).build()?;
     // WebView2 создаётся видимым и у скрытого окна: без этого живой фон крутится в трее с первого запуска.
     if hidden {
         shell::set_main_webview_visible(app.handle(), false);

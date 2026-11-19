@@ -1,0 +1,10 @@
+# Шаблон настроек Cloudflare Worker «ящик QuickDrop».
+# Рабочую копию с вашим идентификатором хранилища создаёт `node setup.mjs` (файл wrangler.local.toml, в git не попадает).
+name = "quickdrop-mailbox"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "MAILBOX"
+id = "__KV_ID__"

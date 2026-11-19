@@ -8,7 +8,7 @@ import { addTags, updateItem, setCategory } from '@/db/repo'
 import { useSettings } from '@/db/settings'
 import { useAllItems } from '@/hooks/useItems'
 import { suggestForItem } from '@/lib/ai'
-import { actArchive, actDelete, actOpen, actToLibrary, actToggleFavorite } from '@/lib/actions'
+import { actDelete, actOpen, actToLibrary, actToggleFavorite } from '@/lib/actions'
 import { describeError } from '@/lib/errors'
 import { displayTitle } from '@/lib/itemTitle'
 import { safeImageUrl, safeLinkUrl } from '@/lib/normalize'
@@ -26,7 +26,8 @@ import { TagChip } from './TagChip'
 import { TagInput } from './TagInput'
 import { TypeIcon } from './TypeIcon'
 
-type Decision = 'library' | 'archive' | 'deleted'
+// С 0.2.5 «в архив» и «удалить» — одно действие: в корзину.
+type Decision = 'library' | 'deleted'
 
 function isTyping(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false
@@ -334,7 +335,7 @@ function TriageBody({ onClose }: { onClose: () => void }) {
       if (!item) return
       const id = item.id
       const run =
-        decision === 'library' ? actToLibrary([id]) : decision === 'archive' ? actArchive([id]) : actDelete([id])
+        decision === 'library' ? actToLibrary([id]) : actDelete([id])
       void run
       setDecisions((m) => new Map(m).set(id, decision))
       step(1)
@@ -378,7 +379,7 @@ function TriageBody({ onClose }: { onClose: () => void }) {
         act('library')
       } else if (is('KeyA', 'a')) {
         e.preventDefault()
-        act('archive')
+        act('deleted')
       } else if (is('Delete', 'Delete') || is('Backspace', 'Backspace')) {
         e.preventDefault()
         act('deleted')
@@ -403,11 +404,9 @@ function TriageBody({ onClose }: { onClose: () => void }) {
 
   if (finished) {
     let toLibrary = 0
-    let toArchive = 0
     let deleted = 0
     for (const d of decisions.values()) {
       if (d === 'library') toLibrary++
-      else if (d === 'archive') toArchive++
       else deleted++
     }
     const skipped = Math.max(0, total - decisions.size)
@@ -426,9 +425,7 @@ function TriageBody({ onClose }: { onClose: () => void }) {
           <dl className="grid grid-cols-[auto_auto] gap-x-6 gap-y-1 text-sm">
             <dt className="text-left text-muted-foreground">В базу знаний</dt>
             <dd className="text-right font-medium tabular-nums">{toLibrary}</dd>
-            <dt className="text-left text-muted-foreground">В архив</dt>
-            <dd className="text-right font-medium tabular-nums">{toArchive}</dd>
-            <dt className="text-left text-muted-foreground">Удалено</dt>
+            <dt className="text-left text-muted-foreground">В корзине</dt>
             <dd className="text-right font-medium tabular-nums">{deleted}</dd>
             {skipped > 0 && (
               <>
@@ -491,7 +488,6 @@ function TriageBody({ onClose }: { onClose: () => void }) {
       <div className="border-t border-border bg-surface px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pixel:border-t-2">
         <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-center gap-2">
           <ActionButton primary label="В базу знаний" hint="E" icon="book-marked" onClick={() => decide('library')} />
-          <ActionButton label="В архив" hint="A" icon="archive" onClick={() => decide('archive')} />
           <ActionButton label="Пропустить" hint="→" icon="arrow-right" onClick={() => step(1)} />
           <ActionButton label="Назад" hint="←" icon="arrow-left" onClick={() => step(-1)} />
           <ActionButton
@@ -501,7 +497,7 @@ function TriageBody({ onClose }: { onClose: () => void }) {
             active={item.favorite === 1}
             onClick={() => void actToggleFavorite(item)}
           />
-          <ActionButton destructive label="Удалить" hint="Del" icon="trash" onClick={() => decide('deleted')} />
+          <ActionButton destructive label="В корзину" hint="Del" icon="trash" onClick={() => decide('deleted')} />
         </div>
       </div>
     </div>
@@ -521,7 +517,7 @@ export function TriageMode({ open, onClose }: { open: boolean; onClose: () => vo
       >
         <DialogTitle className="sr-only">Разбор входящих</DialogTitle>
         <DialogDescription className="sr-only">
-          Записи показываются по одной: в базу знаний, в архив, пропустить или удалить.
+          Записи показываются по одной: в базу знаний, пропустить или в корзину.
         </DialogDescription>
         <div ref={focusRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
           {open && <TriageBody onClose={onClose} />}

@@ -196,7 +196,7 @@ export function InboxView() {
               </span>
             )}
             <span className="ml-auto hidden min-w-0 truncate text-2sm text-muted-foreground pixel:lg:pointer-fine:inline">
-              J/K — выбор · E — в базу знаний · F — избранное · A — архив
+              J/K — выбор · E — в базу знаний · F — избранное · Del — в корзину
             </span>
           </div>
           <p className="text-2sm text-muted-foreground" aria-live="polite">

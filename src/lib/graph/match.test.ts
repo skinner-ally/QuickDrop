@@ -66,11 +66,12 @@ describe('computeGraphMatch', () => {
     expect(ids(match('type:code'))).toEqual(sorted(d))
   })
 
-  it('is:trash — пустое множество', () => {
+  it('is:trash — корзина (бывший архив), как is:archive; прежняя корзина (deletedAt) не попадает', () => {
     const m = match('is:trash')
     expect(m.active).toBe(true)
-    expect(ids(m)).toEqual([])
-    expect(ids(match('is:trash alpha'))).toEqual([])
+    expect(ids(m)).toEqual(sorted(c))
+    expect(ids(match('is:trash alpha'))).toEqual(sorted(c))
+    expect(ids(match('is:корзина beta'))).toEqual([])
   })
 
   it('фильтр панели и строка вместе — по И', () => {

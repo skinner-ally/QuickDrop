@@ -8,10 +8,10 @@ import { TRASH_CLEANUP_EVERY_MS, TRASH_CLEANUP_FIRST_MS, cleanupTrash, startTras
 const DAY = 86_400_000
 const NOW = new Date(2026, 10, 11, 12).getTime()
 
-/** Запись, лежащая в корзине days суток к моменту NOW. */
+/** Запись, лежащая в корзине (status archive, с 0.2.5) days суток к моменту NOW. */
 async function trashed(days: number): Promise<string> {
-  const item = await createItem({ type: 'text', content: `в корзине ${days} дн.` })
-  await db.items.update(item.id, { deletedAt: NOW - days * DAY })
+  const item = await createItem({ type: 'text', content: `в корзине ${days} дн.`, status: 'archive' })
+  await db.items.update(item.id, { archivedAt: NOW - days * DAY })
   return item.id
 }
 
@@ -40,8 +40,10 @@ describe('cleanupTrash', () => {
     const edge = await trashed(30)
     const fresh = await trashed(29)
     const live = await createItem({ type: 'text', content: 'не в корзине' })
+    const lib = await createItem({ type: 'text', content: 'в базе знаний', status: 'library' })
 
     expect(await cleanupTrash(NOW)).toBe(2)
+    expect(await exists(lib.id)).toBe(true)
     expect(await exists(old)).toBe(false)
     expect(await exists(edge)).toBe(false)
     expect(await exists(fresh)).toBe(true)
@@ -66,10 +68,10 @@ describe('cleanupTrash', () => {
   })
 
   it('без now берёт текущее время', async () => {
-    const item = await createItem({ type: 'text', content: 'x' })
-    await db.items.update(item.id, { deletedAt: Date.now() - 31 * DAY })
-    const recent = await createItem({ type: 'text', content: 'y' })
-    await db.items.update(recent.id, { deletedAt: Date.now() - DAY })
+    const item = await createItem({ type: 'text', content: 'x', status: 'archive' })
+    await db.items.update(item.id, { archivedAt: Date.now() - 31 * DAY })
+    const recent = await createItem({ type: 'text', content: 'y', status: 'archive' })
+    await db.items.update(recent.id, { archivedAt: Date.now() - DAY })
     expect(await cleanupTrash()).toBe(1)
     expect(await exists(item.id)).toBe(false)
     expect(await exists(recent.id)).toBe(true)

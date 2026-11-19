@@ -53,9 +53,9 @@ describe('sectionFilter', () => {
   it('часть фильтра, которую задаёт раздел', () => {
     expect(sectionFilter('inbox')).toEqual({ status: 'inbox' })
     expect(sectionFilter('library')).toEqual({ status: 'library' })
+    // «Корзина» с 0.2.5 — раздел archive: прежний флаг trashed раздел не задаёт
     expect(sectionFilter('archive')).toEqual({ status: 'archive' })
     expect(sectionFilter('favorites')).toEqual({ favorite: true })
-    expect(sectionFilter('trash')).toEqual({ trashed: true })
     expect(sectionFilter('graph')).toEqual({})
     expect(sectionFilter('settings')).toEqual({})
   })
@@ -69,14 +69,15 @@ describe('currentSearchQuery', () => {
     )
     expect(save(screen('archive', 'старое'))).toBe('is:archive старое')
     expect(save(screen('favorites', '', { untagged: true }))).toBe('is:fav is:untagged')
-    expect(save(screen('trash', 'отчёт'))).toBe('is:trash отчёт')
+    // корзина (раздел archive) сохраняется оператором статуса
+    expect(save(screen('archive', 'отчёт'))).toBe('is:archive отчёт')
     // у разделов без отбора (граф, настройки) — только сам запрос
     expect(save(screen('graph', 'react'))).toBe('react')
     expect(save(screen('settings', '#js'))).toBe('#js')
   })
 
   it('не сузили ничего — пустая строка (сам раздел не сохраняется)', () => {
-    for (const view of ['inbox', 'library', 'archive', 'favorites', 'trash', 'graph'] as const) {
+    for (const view of ['inbox', 'library', 'archive', 'favorites', 'graph'] as const) {
       expect(save(screen(view)), view).toBe('')
       expect(save(screen(view, '   ')), view).toBe('')
     }
@@ -85,22 +86,26 @@ describe('currentSearchQuery', () => {
   it('свой статус в строке поиска: статус раздела не дописывается', () => {
     expect(save(screen('library', 'is:archive react'))).toBe('is:archive react')
     expect(save(screen('inbox', 'is:library'))).toBe('is:library')
-    // is:trash тоже заменяет раздел
+    // is:trash — статус archive (корзина): тоже заменяет раздел
     expect(save(screen('inbox', 'is:trash'))).toBe('is:trash')
   })
 
-  it('корзина: is:trash дописывается и при своём статусе', () => {
-    const query = save(screen('trash', 'is:inbox'))
-    expect(query).toBe('is:trash is:inbox')
-    expect(viewForQuery(query, NOW)).toBe('trash')
-    // свой is:trash не дублируется
-    expect(save(screen('trash', 'is:trash отчёт'))).toBe('is:trash отчёт')
+  it('корзина (раздел archive): свой статус заменяет раздел, как в остальных разделах', () => {
+    // computeVisible в корзине с is:inbox показывает «Входящие» — туда же откроется сохранённое
+    const query = save(screen('archive', 'is:inbox'))
+    expect(query).toBe('is:inbox')
+    expect(viewForQuery(query, NOW)).toBe('inbox')
+    // свой is:trash (тот же статус) раздел не дублирует
+    expect(save(screen('archive', 'is:trash отчёт'))).toBe('is:trash отчёт')
+    expect(viewForQuery(save(screen('archive', 'is:trash отчёт')), NOW)).toBe('archive')
   })
 
-  it('избранное: is:fav остаётся при своём статусе, снимается при is:trash', () => {
+  it('избранное: is:fav остаётся при своём статусе, в том числе при is:trash', () => {
     expect(save(screen('favorites', 'is:archive'))).toBe('is:fav is:archive')
     expect(save(screen('favorites', 'is:fav react'))).toBe('is:fav react')
-    expect(save(screen('favorites', 'is:trash'))).toBe('is:trash')
+    // избранное в корзине: computeVisible оставляет избранное и при своём статусе
+    expect(save(screen('favorites', 'is:trash'))).toBe('is:fav is:trash')
+    expect(viewForQuery(save(screen('favorites', 'is:trash')), NOW)).toBe('archive')
   })
 
   it('быстрый период — относительным оператором, свой период — датами', () => {
@@ -122,8 +127,8 @@ describe('currentSearchQuery', () => {
       ['library', 'react'],
       ['archive', 'react'],
       ['favorites', 'react'],
-      ['trash', 'react'],
-      ['trash', 'is:library'],
+      ['archive', 'is:trash react'],
+      ['archive', 'is:fav'],
     ]
     for (const [view, query] of cases) {
       expect(viewForQuery(save(screen(view, query)), NOW), `${view}: ${query}`).toBe(view)
@@ -135,14 +140,17 @@ describe('currentSearchQuery', () => {
 
 describe('viewForQuery', () => {
   it('раздел из операторов запроса', () => {
-    expect(viewForQuery('is:trash react')).toBe('trash')
+    // is:trash — корзина, т.е. раздел archive
+    expect(viewForQuery('is:trash react')).toBe('archive')
+    expect(viewForQuery('is:корзина')).toBe('archive')
     expect(viewForQuery('is:inbox')).toBe('inbox')
     expect(viewForQuery('is:library #js')).toBe('library')
     expect(viewForQuery('is:archive')).toBe('archive')
     expect(viewForQuery('is:fav')).toBe('favorites')
     // статус важнее избранного: раздел статуса со своим избранным даёт ту же выдачу
     expect(viewForQuery('is:fav is:archive')).toBe('archive')
-    expect(viewForQuery('is:корзина is:inbox')).toBe('trash')
+    // корзина и другой статус — два статуса, раздела нет
+    expect(viewForQuery('is:корзина is:inbox')).toBeNull()
   })
 
   it('без раздела — null', () => {
@@ -153,18 +161,19 @@ describe('viewForQuery', () => {
     expect(viewForQuery('is:непонятно')).toBeNull()
   })
 
-  it('пары операторов: корзина важнее всего, статус — избранного', () => {
+  it('пары операторов: статус (в т.ч. корзина) важнее избранного', () => {
     expect(viewForQuery('is:fav is:inbox')).toBe('inbox')
     expect(viewForQuery('is:archive is:fav')).toBe('archive')
-    expect(viewForQuery('is:fav is:trash')).toBe('trash')
-    expect(viewForQuery('is:trash is:inbox is:library')).toBe('trash')
+    expect(viewForQuery('is:fav is:trash')).toBe('archive')
+    expect(viewForQuery('is:trash is:archive')).toBe('archive')
+    expect(viewForQuery('is:trash is:inbox is:library')).toBeNull()
     expect(viewForQuery('is:inbox is:inbox')).toBe('inbox')
     expect(viewForQuery(undefined as unknown as string)).toBeNull()
   })
 
   it('круг для пар: сохранённое из избранного и корзины со своим статусом открывается в разделе с той же выдачей', () => {
     expect(viewForQuery(save(screen('favorites', 'is:inbox')), NOW)).toBe('inbox')
-    expect(viewForQuery(save(screen('trash', 'is:fav')), NOW)).toBe('trash')
+    expect(viewForQuery(save(screen('archive', 'is:fav')), NOW)).toBe('archive')
     // Разделы без отбора (настройки, граф): запрос без раздела — применится в текущем разделе.
     expect(viewForQuery(save(screen('settings', 'react')), NOW)).toBeNull()
     expect(viewForQuery(save(screen('graph', 'react', { tags: ['js'] })), NOW)).toBeNull()
@@ -200,7 +209,7 @@ describe('isSavedSearchActive', () => {
     expect(isSavedSearchActive(s('is:library date:week'), on('library', 'is:library date:week'))).toBe(true)
     expect(isSavedSearchActive(s('is:library date:week'), on('library', '  is:library date:week '))).toBe(true)
     expect(isSavedSearchActive(s('is:fav'), on('favorites', 'is:fav'))).toBe(true)
-    expect(isSavedSearchActive(s('is:trash x'), on('trash', 'is:trash x'))).toBe(true)
+    expect(isSavedSearchActive(s('is:trash x'), on('archive', 'is:trash x'))).toBe(true)
   })
 
   it('открыт другой раздел — не активен (тот же запрос, набранный в чужом разделе)', () => {

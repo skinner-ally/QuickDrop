@@ -15,7 +15,7 @@ import { useScene } from '@/components/layout/ThemeProvider'
 import { CategoryDot } from '@/components/items/CategoryBadge'
 import { TypeIcon } from '@/components/items/TypeIcon'
 import { setSetting } from '@/db/settings'
-import { useAllItems, useAllTags, useCategories, useItemsWithTrash, useSavedSearches, useTrashCount } from '@/hooks/useItems'
+import { useAllItems, useAllTags, useCategories, useItemsWithTrash, useSavedSearches, useCounts } from '@/hooks/useItems'
 import {
   actApplySearch,
   actEmptyTrashAsk,
@@ -38,7 +38,7 @@ const MAX_MATCHES = 5
 const STATUS_LABEL: Record<ItemStatus, string> = {
   inbox: 'Входящие',
   library: 'База знаний',
-  archive: 'Архив',
+  archive: 'Корзина',
 }
 
 interface PaletteAction {
@@ -82,7 +82,7 @@ export function CommandPalette() {
   const categories = useCategories()
   const allTags = useAllTags()
   const savedSearches = useSavedSearches()
-  const trashCount = useTrashCount()
+  const trashCount = useCounts().archive
   const uiQuery = useUi((s) => s.query)
   const uiFilter = useUi((s) => s.filter)
   const view = useUi((s) => s.view)
@@ -131,9 +131,8 @@ export function CommandPalette() {
       { id: 'go-inbox', label: 'Перейти: Входящие', icon: 'inbox', run: () => go('inbox') },
       { id: 'go-library', label: 'Перейти: База знаний', icon: 'library', run: () => go('library') },
       { id: 'go-favorites', label: 'Перейти: Избранное', icon: 'star', run: () => go('favorites') },
-      { id: 'go-archive', label: 'Перейти: Архив', icon: 'archive', run: () => go('archive') },
+      { id: 'go-archive', label: 'Перейти: Корзина', icon: 'trash', run: () => go('archive') },
       { id: 'go-graph', label: 'Перейти: Граф', icon: 'graph', run: () => go('graph') },
-      { id: 'go-trash', label: 'Перейти: Корзина', icon: 'trash', run: () => go('trash') },
       ...(trashCount > 0
         ? [
             {
@@ -182,7 +181,7 @@ export function CommandPalette() {
             },
             {
               id: 'graph-archive',
-              label: showArchive ? 'Граф: скрыть архив' : 'Граф: показать архив',
+              label: showArchive ? 'Граф: скрыть корзину' : 'Граф: показать корзину',
               icon: showArchive ? ('eye-off' as const) : ('eye' as const),
               run: () => {
                 close()

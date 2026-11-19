@@ -547,49 +547,90 @@ describe('корзина', () => {
     expect(await getPositions()).toEqual({ [a.id]: { x: 1, y: 2 } })
   })
 
-  it('emptyTrash удаляет только корзину', async () => {
+  it('emptyTrash удаляет только корзину: архив (status archive) и прежнюю (deletedAt)', async () => {
     const a = await createItem({ type: 'file', file: new Blob(['data']), fileName: 'a.bin' })
     const b = await createItem({ type: 'text', content: 'b' })
     const keep = await createItem({ type: 'file', file: new Blob(['keep']), fileName: 'keep.bin' })
-    const archived = await createItem({ type: 'text', content: 'arch', status: 'archive' })
+    const lib = await createItem({ type: 'text', content: 'lib', status: 'library' })
+    const legacy = await createItem({ type: 'text', content: 'legacy' })
     await linkItems(a.id, keep.id)
     expect(await emptyTrash()).toBe(0)
 
-    await deleteItems([a.id, b.id])
+    await setStatus([a.id, b.id], 'archive')
+    // запись прежней корзины (из старой копии до переноса) тоже считается корзиной
+    await db.items.update(legacy.id, { deletedAt: 5 })
     const keep0 = (await getItem(keep.id))!
-    expect(await emptyTrash()).toBe(2)
-    expect((await db.items.toCollection().primaryKeys()).sort()).toEqual([keep.id, archived.id].sort())
+    const lib0 = (await getItem(lib.id))!
+    expect(await emptyTrash()).toBe(3)
+    expect((await db.items.toCollection().primaryKeys()).sort()).toEqual([keep.id, lib.id].sort())
     expect((await db.files.toArray()).map((f) => f.id)).toEqual([keep.fileId])
     expect(await getItem(keep.id)).toEqual({ ...keep0, links: [] })
+    expect(await getItem(lib.id)).toEqual(lib0)
     expect(await emptyTrash()).toBe(0)
   })
 
-  it('purgeExpired: граница включительно, выключенная автоочистка, свежие записи остаются', async () => {
+  it('purgeExpired: срок от archivedAt, граница включительно, выключенная автоочистка, свежие записи остаются', async () => {
     const old = await createItem({ type: 'file', file: new Blob(['old']), fileName: 'old.bin' })
     const fresh = await createItem({ type: 'text', content: 'fresh' })
-    const outside = await createItem({ type: 'text', content: 'outside', status: 'archive' })
-    await deleteItem(old.id)
-    await deleteItem(fresh.id)
-    const t = (await getItem(old.id))!.deletedAt!
-    await db.items.update(fresh.id, { deletedAt: t + 10 * DAY })
+    const outside = await createItem({ type: 'text', content: 'outside', status: 'library' })
+    await setStatus([old.id, fresh.id], 'archive')
+    // «Сейчас» по умолчанию — текущее время: записи попали в корзину только что.
+    expect(await purgeExpired(30)).toBe(0)
+    expect(await db.items.count()).toBe(3)
+
+    // Дальше — явные отметки (отметка в будущем считалась бы испорченной и чинилась бы, см. следующий тест).
+    const t = 1_000 * DAY
+    await db.items.update(old.id, { archivedAt: t })
+    await db.items.update(fresh.id, { archivedAt: t + 10 * DAY })
 
     for (const days of [0, -1, NaN, Infinity, -Infinity]) {
       expect(await purgeExpired(days, t + 1000 * DAY), String(days)).toBe(0)
     }
-    // «Сейчас» по умолчанию — текущее время: запись удалена только что.
-    expect(await purgeExpired(30)).toBe(0)
     expect(await purgeExpired(30, t + 30 * DAY - 1)).toBe(0)
     expect(await db.items.count()).toBe(3)
 
     expect(await purgeExpired(30, t + 30 * DAY)).toBe(1)
     expect(await getItem(old.id)).toBeUndefined()
     expect(await db.files.count()).toBe(0)
-    expect((await getItem(fresh.id))!.deletedAt).toBe(t + 10 * DAY)
+    expect((await getItem(fresh.id))!.archivedAt).toBe(t + 10 * DAY)
 
     // Запись вне корзины автоочистка не трогает никогда.
     expect(await purgeExpired(1, t + 1000 * DAY)).toBe(1)
     expect(await db.items.toCollection().primaryKeys()).toEqual([outside.id])
     expect(await purgeExpired(1, t + 5000 * DAY)).toBe(0)
+  })
+
+  it('purgeExpired: запись корзины без исправной отметки получает её сейчас и не стирается задним числом', async () => {
+    const now = 1_000 * DAY
+    const items = await Promise.all(
+      ['none', 'zero', 'future', 'nan'].map((c) => createItem({ type: 'text', content: c, status: 'archive' })),
+    )
+    const [none, zero, future, nan] = items
+    await db.items.update(none.id, { archivedAt: undefined })
+    await db.items.update(zero.id, { archivedAt: 0 })
+    await db.items.update(future.id, { archivedAt: now + DAY })
+    await db.items.update(nan.id, { archivedAt: NaN })
+    const before = new Map((await db.items.toArray()).map((i) => [i.id, i]))
+
+    expect(await purgeExpired(30, now)).toBe(0)
+    for (const it of items) {
+      const got = (await getItem(it.id))!
+      // починка отметки — не правка пользователя
+      expect(got).toEqual({ ...before.get(it.id)!, archivedAt: now })
+      expect(got.updatedAt).toBe(it.updatedAt)
+    }
+    // Срок пошёл от починки: за день до его конца — живы, в последний день (включительно) — стёрты.
+    expect(await purgeExpired(30, now + 30 * DAY - 1)).toBe(0)
+    expect(await purgeExpired(30, now + 30 * DAY)).toBe(4)
+    expect(await db.items.count()).toBe(0)
+  })
+
+  it('purgeExpired: прежняя корзина (deletedAt) очищается по своей отметке', async () => {
+    const legacy = await createItem({ type: 'text', content: 'legacy', status: 'library' })
+    await db.items.update(legacy.id, { deletedAt: 100 * DAY })
+    expect(await purgeExpired(30, 130 * DAY - 1)).toBe(0)
+    expect(await purgeExpired(30, 130 * DAY)).toBe(1)
+    expect(await getItem(legacy.id)).toBeUndefined()
   })
 
   it('restoreItems после purgeItems воссоздаёт записи с файлом и связями — только с существующими', async () => {
@@ -1165,12 +1206,12 @@ describe('распознанный текст и дубли ссылок', () =>
     expect(await findDuplicateLink('mailto:a@b.c')).toBeUndefined()
     expect(await findDuplicateLink('')).toBeUndefined()
 
-    // Архив учитывается, но уступает не архивной записи.
+    // Корзина (status archive) дублем не считается.
     await setStatus(link.id, 'archive')
-    expect((await findDuplicateLink('example.com/a'))?.id).toBe(link.id)
+    expect(await findDuplicateLink('example.com/a')).toBeUndefined()
     const fresh = await createItem({ type: 'link', url: 'example.com/a' })
     expect((await findDuplicateLink('example.com/a'))?.id).toBe(fresh.id)
-    expect((await findDuplicateLink('example.com/a', fresh.id))?.id).toBe(link.id)
+    expect(await findDuplicateLink('example.com/a', fresh.id)).toBeUndefined()
 
     await deleteItems([link.id, fresh.id])
     expect(await findDuplicateLink('example.com/a')).toBeUndefined()
@@ -1213,6 +1254,51 @@ describe('статусы', () => {
     expect(gl.status).toBe('library')
     expect('prevStatus' in gi).toBe(false)
     expect(gi.processedAt).toBeUndefined()
+  })
+
+  it('setStatus в корзину ставит archivedAt, выход из корзины и unarchive снимают его', async () => {
+    const a = await createItem({ type: 'text', content: 'a' })
+    const b = await createItem({ type: 'text', content: 'b', status: 'library' })
+    const c = await createItem({ type: 'text', content: 'c' })
+    expect('archivedAt' in a).toBe(false)
+    await tick()
+    const before = Date.now()
+    await setStatus([a.id, b.id, c.id], 'archive')
+    const after = Date.now()
+    for (const id of [a.id, b.id, c.id]) {
+      const got = (await getItem(id))!
+      expect(got.archivedAt).toBeGreaterThanOrEqual(before)
+      expect(got.archivedAt).toBeLessThanOrEqual(after)
+      // как и прежде, перенос в корзину меняет updatedAt — в одно и то же время
+      expect(got.updatedAt).toBe(got.archivedAt)
+    }
+
+    // unarchive — снимает отметку и prevStatus
+    await unarchive(a.id)
+    const ga = (await getItem(a.id))!
+    expect(ga.status).toBe('inbox')
+    expect('archivedAt' in ga).toBe(false)
+    expect('prevStatus' in ga).toBe(false)
+
+    // setStatus в другой статус — тоже
+    await setStatus(b.id, 'inbox')
+    const gb = (await getItem(b.id))!
+    expect(gb.status).toBe('inbox')
+    expect('archivedAt' in gb).toBe(false)
+
+    // повторный перенос в корзину ставит отметку заново
+    await tick()
+    const c1 = (await getItem(c.id))!.archivedAt!
+    await setStatus(a.id, 'archive')
+    expect((await getItem(a.id))!.archivedAt).toBeGreaterThan(c1)
+  })
+
+  it('createItem сразу в корзину ставит archivedAt, в другой статус — нет', async () => {
+    const arch = await createItem({ type: 'text', content: 'x', status: 'archive' })
+    expect(arch.archivedAt).toBe(arch.createdAt)
+    expect((await getItem(arch.id))!.archivedAt).toBe(arch.createdAt)
+    const lib = await createItem({ type: 'text', content: 'y', status: 'library' })
+    expect('archivedAt' in lib).toBe(false)
   })
 
   it('unarchive без prevStatus — в library', async () => {

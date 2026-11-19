@@ -3,6 +3,7 @@ import type { GraphLive } from '@/components/graph/GraphCanvas'
 import {
   actArchive,
   actDelete,
+  actPurgeAsk,
   actLinkItems,
   actToggleFavorite,
   actUnarchive,
@@ -234,6 +235,11 @@ export function useGraphKeys(options: GraphKeyOptions): void {
         if (!targetInScene || target === null) return
         handled()
         if (e.repeat) return
+        // Нода из корзины (показана переключателем): Del — удалить навсегда, с вопросом и без сцены.
+        if (opts.current.itemsRef.current.get(target)?.status === 'archive') {
+          void actPurgeAsk(target)
+          return
+        }
         if (g.cursorId === target) g.setCursor(null)
         if (ui.selectedId === target) ui.select(null)
         // на графе — сцена казни (lib/graph/smite); без сцены — обычное удаление

@@ -46,7 +46,8 @@ type OcrFields = Pick<
   | 'ocrAutoSkipAt'
   | 'deletedAt'
   | 'createdAt'
->
+> &
+  Partial<Pick<Item, 'status'>>
 
 /** Что за вложение: то же правило, что ocr.textSourceOf (PDF — по isPdf; картинка — type === 'image' с fileId). */
 export function ocrKindOf(item: Pick<Item, 'type' | 'mimeType' | 'fileName' | 'fileId'>): OcrKind | null {
@@ -80,7 +81,8 @@ export function needsVision(item: OcrFields): boolean {
 }
 
 /**
- * needsVision, запись создана не раньше since и не исключена из авто (ocrAutoSkipAt: отмена, импорт).
+ * needsVision, запись создана не раньше since, не исключена из авто (ocrAutoSkipAt: отмена, импорт) и не лежит
+ * в корзине (status 'archive' с 0.2.5): удалённое в ИИ само не уходит, «Распознать» вручную работает.
  * since = 0 — автораспознавание ни разу не включали: задела нет (иначе включение отправило бы в ИИ весь
  * накопленный архив).
  */
@@ -90,6 +92,7 @@ export function isVisionBacklog(item: OcrFields, since: number): boolean {
     since > 0 &&
     item.createdAt >= since &&
     item.ocrAutoSkipAt === undefined &&
+    item.status !== 'archive' &&
     needsVision(item)
   )
 }

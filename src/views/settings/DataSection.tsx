@@ -64,17 +64,18 @@ export function DataSection() {
       total: list.length,
       inbox: list.filter((i) => i.status === 'inbox').length,
       library: list.filter((i) => i.status === 'library').length,
-      archive: list.filter((i) => i.status === 'archive').length,
       files,
       bytes,
     }
   }, [items])
 
+  // Корзина — status 'archive' (с 0.2.5) и, на случай записи из старой копии, прежняя корзина (deletedAt).
   const trash = useMemo(() => {
+    const list = [...(items ?? []).filter((i) => i.status === 'archive'), ...(trashed ?? [])]
     let bytes = 0
-    for (const it of trashed ?? []) if (it.fileId) bytes += it.fileSize ?? 0
-    return { count: trashed?.length ?? 0, bytes }
-  }, [trashed])
+    for (const it of list) if (it.fileId) bytes += it.fileSize ?? 0
+    return { count: list.length, bytes }
+  }, [items, trashed])
 
   // Текущее значение вне списка (например, из импортированной копии) показывается дополнительным пунктом.
   const trashOptions = useMemo(() => {
@@ -177,7 +178,6 @@ export function DataSection() {
         <Stat label="Записей всего" value={String(stats.total)} />
         <Stat label="Входящие" value={String(stats.inbox)} />
         <Stat label="База знаний" value={String(stats.library)} />
-        <Stat label="Архив" value={String(stats.archive)} />
         <Stat label="В корзине" value={trash.count > 0 ? `${trash.count}, ${formatBytes(trash.bytes)}` : '0'} />
         <Stat label="Файлов" value={`${stats.files}, ${formatBytes(stats.bytes)}`} />
         <Stat

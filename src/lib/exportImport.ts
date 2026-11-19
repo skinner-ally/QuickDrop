@@ -3,6 +3,7 @@ import { normalizeUrl } from '@/lib/detect'
 import { readableError } from '@/lib/errors'
 import { snapToGrid } from '@/lib/graphLayout'
 import { upgradeLegacyRawPosition } from '@/lib/legacyGrid'
+import { migrateToArchiveTrash } from '@/lib/archiveTrash'
 import {
   categoryNameKey,
   cleanOcrText,
@@ -50,6 +51,8 @@ import {
  *      у записей — deletedAt (корзина), ocrText, ocrAt. Оба раздела необязательны в любой версии.
  *      У записей также ocrVisionAt и ocrClearedAt (с этапа 8, необязательные; номер версии не менялся).
  *      ocrAutoSkipAt (решение этого устройства) не выгружается и при импорте не читается.
+ *      С 0.2.5 у записей корзины (status 'archive') — archivedAt; deletedAt из старых копий переводится в корзину
+ *      при импорте (номер версии не менялся: старое приложение просто не прочтёт archivedAt).
  *  3 — положения нод на сетке графа 48 (было 32); у копий 1–2 положения при импорте переносятся на новую сетку.
  */
 
@@ -71,7 +74,7 @@ export type ImportReport = {
   skipped: number
   positions: number
   searches: number
-  /** Сколько из записанных записей пришло в корзину (с deletedAt). */
+  /** Сколько из записанных записей пришло в корзину (status 'archive'; прежняя корзина переводится туда же). */
   trashed: number
 }
 
@@ -136,6 +139,12 @@ export const PRIVATE_SETTINGS: ReadonlySet<string> = new Set<keyof Settings>([
   'extEnabled',
   'extPort',
   'extToken',
+  // ящик с телефона: адрес и токены чужой копии отправили бы чужие записи на чужой хост, а приватный
+  // ключ не должен лежать в файле копии вовсе
+  'mailboxEnabled',
+  'mailboxUrl',
+  'mailboxToken',
+  'mailboxKey',
 ])
 const LINK_META_STATUSES: readonly LinkMeta['status'][] = ['pending', 'ok', 'failed']
 
@@ -259,7 +268,7 @@ export async function exportBackup(options: ExportOptions = {}): Promise<Blob> {
     settings: settingsFromMeta(snapshot.meta),
     categories: snapshot.categories,
     // Незавершённая загрузка метаданных в копию не попадает: восстановленная, она висела бы вечно.
-    // Записи корзины идут как есть (с deletedAt): копия возвращает и корзину.
+    // Записи корзины (status 'archive', archivedAt) идут как есть: копия возвращает и корзину.
     // ocrAutoSkipAt — решение этого устройства («авто не брать»), в копию не идёт.
     items: snapshot.items.map((it) => {
       let out = it.linkMeta?.status === 'pending' ? { ...it, linkMeta: settleLinkMeta(it.linkMeta) } : it
@@ -334,7 +343,7 @@ export const IMPORTED_TRASH_GRACE_DAYS = 7
 
 /**
  * Самая ранняя отметка удаления, с которой запись корзины из копии ещё проживёт IMPORTED_TRASH_GRACE_DAYS.
- * Автоочистка считает срок от deletedAt: без этого запись, уже просроченная к моменту импорта, была бы
+ * Автоочистка считает срок от archivedAt: без этого запись, уже просроченная к моменту импорта, была бы
  * стёрта первым же проходом — а копию импортируют как раз затем, чтобы вернуть стёртое.
  * 0 — автоочистка выключена, отметки не трогаем.
  */
@@ -479,9 +488,13 @@ export function sanitizeItem(raw: unknown, now = Date.now()): Item | null {
   // читается: импорт ставит его сам новым записям с вложением без текста (importBackup).
   const ocrClearedAt = ts(raw.ocrClearedAt, now)
   if (ocrClearedAt !== undefined && item.fileId && !item.ocrText) item.ocrClearedAt = ocrClearedAt
-  // 0 не годится: корзину выбирают по индексу deletedAt > 0, запись с нулём выпала бы из «Очистить корзину».
+  const archivedAt = ts(raw.archivedAt, now)
+  if (archivedAt !== undefined && archivedAt > 0) item.archivedAt = archivedAt
+  // Прежняя корзина (копии до 0.2.5): переводится в нынешнюю (status 'archive', срок — от deletedAt);
+  // архив без отметки получает её сейчас (lib/archiveTrash).
   const deletedAt = ts(raw.deletedAt, now)
   if (deletedAt !== undefined && deletedAt > 0) item.deletedAt = deletedAt
+  migrateToArchiveTrash(item, now)
   return item
 }
 
@@ -872,7 +885,9 @@ export async function importBackup(file: Blob, mode: ImportMode): Promise<Import
         return
       }
       let item =
-        raw.deletedAt !== undefined && raw.deletedAt < trashFloor ? { ...raw, deletedAt: trashFloor } : raw
+        raw.status === 'archive' && raw.archivedAt !== undefined && raw.archivedAt < trashFloor
+          ? { ...raw, archivedAt: trashFloor }
+          : raw
       if (loc) {
         item = withNewerOcr(item, loc)
         if ((loc.categoryId ?? null) !== item.categoryId) recategorized.push(item.id)
@@ -896,7 +911,7 @@ export async function importBackup(file: Blob, mode: ImportMode): Promise<Import
     if (itemsToPut.length || ocrOnly.length) await db.items.bulkPut([...itemsToPut, ...ocrOnly])
     if (recategorized.length) await db.positions.bulkDelete(recategorized)
     report.items = itemsToPut.length
-    report.trashed = itemsToPut.filter((item) => item.deletedAt !== undefined).length
+    report.trashed = itemsToPut.filter((item) => item.status === 'archive').length
 
     // ── файлы ──
     // Пишем только файлы, на которые ссылается итоговая запись. Если победила локальная запись —

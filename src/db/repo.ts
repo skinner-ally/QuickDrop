@@ -19,7 +19,7 @@ import {
 } from '@/types'
 import { findDuplicateLinkIn } from '@/lib/dedupe'
 import { renameQueryOperators, type QueryRename } from '@/search/serialize'
-import { normalizeUrl } from '@/lib/detect'
+import { detectFileType, normalizeUrl } from '@/lib/detect'
 import { readableError } from '@/lib/errors'
 import { derivedTitleLine, displayTitle } from '@/lib/itemTitle'
 import {
@@ -206,6 +206,34 @@ function fileNameOf(file: Blob, explicit?: string): string {
   return 'file'
 }
 
+/**
+ * Готовит StoredFile из файла пользователя (вне транзакции: await не-Dexie промиса внутри транзакции её закрывает).
+ * Возвращает и итоговый тип: изображение, которое этот движок не декодирует (HEIC/TIFF в Chromium), — 'file'.
+ */
+async function buildStoredFile(
+  src: Blob,
+  itemId: string,
+  type: 'file' | 'image',
+  now: number,
+  explicitName?: string,
+): Promise<{ stored: StoredFile; type: 'file' | 'image' }> {
+  const name = fileNameOf(src, explicitName)
+  const mimeType = src.type || 'application/octet-stream'
+  // slice() превращает File в обычный Blob без копирования данных. Тип Blob — из белого списка
+  // (HTML/XML по blob:-адресу исполнился бы в origin приложения); объявленный тип остаётся в mimeType.
+  const blob = src.slice(0, src.size, safeBlobType(mimeType))
+  const uncertain = UNCERTAIN_IMAGE_MIME.test(mimeType) || UNCERTAIN_IMAGE_EXT.test(name)
+  const { thumb, decoded } =
+    type === 'image' || mimeType.startsWith('image/')
+      ? await renderThumb(blob, THUMB_MAX, type === 'image' && uncertain)
+      : {}
+  // HEIC с айфона в Chromium/WebView2 не рисуется: в ленте была бы битая картинка — пусть будет файл.
+  const finalType = type === 'image' && uncertain && decoded === false ? 'file' : type
+  const stored: StoredFile = { id: uid(), itemId, blob, name, mimeType, size: src.size, createdAt: now }
+  if (thumb) stored.thumb = thumb
+  return { stored, type: finalType }
+}
+
 // ───────────────────────── записи ─────────────────────────
 
 /**
@@ -239,6 +267,8 @@ export async function createItem(input: NewItemInput): Promise<Item> {
   if (url) item.url = url
   if (input.language) item.language = input.language
   if (status === 'library') item.processedAt = now
+  // Сразу в корзину (импорт, сторонний вызов): без отметки автоочистка не знала бы, от чего считать срок.
+  if (status === 'archive') item.archivedAt = now
   if (input.fileName) item.fileName = input.fileName
   const aiSummary = input.ai?.summary?.trim()
   if (aiSummary) {
@@ -251,36 +281,13 @@ export async function createItem(input: NewItemInput): Promise<Item> {
 
   let stored: StoredFile | undefined
   if (hasFile && input.file) {
-    const src = input.file
-    const name = fileNameOf(src, input.fileName)
-    const mimeType = src.type || 'application/octet-stream'
-    // slice() превращает File в обычный Blob без копирования данных. Тип Blob — из белого списка
-    // (HTML/XML по blob:-адресу исполнился бы в origin приложения); объявленный тип остаётся в mimeType.
-    const blob = src.slice(0, src.size, safeBlobType(mimeType))
-    // Превью строим ДО транзакции: await не-Dexie промиса внутри транзакции её закрывает.
-    const uncertain = UNCERTAIN_IMAGE_MIME.test(mimeType) || UNCERTAIN_IMAGE_EXT.test(name)
-    const { thumb, decoded } =
-      input.type === 'image' || mimeType.startsWith('image/')
-        ? await renderThumb(blob, THUMB_MAX, input.type === 'image' && uncertain)
-        : {}
-    // HEIC с айфона в Chromium/WebView2 не рисуется: в ленте была бы битая картинка — пусть будет файл.
-    if (input.type === 'image' && uncertain && decoded === false) item.type = 'file'
-
-    stored = {
-      id: uid(),
-      itemId: id,
-      blob,
-      name,
-      mimeType,
-      size: src.size,
-      createdAt: now,
-    }
-    if (thumb) stored.thumb = thumb
-
+    const built = await buildStoredFile(input.file, id, input.type as 'file' | 'image', now, input.fileName)
+    stored = built.stored
+    item.type = built.type
     item.fileId = stored.id
-    item.fileName = name
-    item.fileSize = src.size
-    item.mimeType = mimeType
+    item.fileName = stored.name
+    item.fileSize = stored.size
+    item.mimeType = stored.mimeType
   }
 
   try {
@@ -352,6 +359,172 @@ export function getItem(id: string): Promise<Item | undefined> {
 
 export function getFile(fileId: string): Promise<StoredFile | undefined> {
   return db.files.get(fileId)
+}
+
+// ───────────────────────── файл записи ─────────────────────────
+
+/** Поля записи, которые меняют замена и удаление файла (для отмены). */
+const FILE_FIELDS = [
+  'type',
+  'title',
+  'fileId',
+  'fileName',
+  'fileSize',
+  'mimeType',
+  'ocrText',
+  'ocrAt',
+  'ocrVisionAt',
+  'ocrClearedAt',
+  'ocrAutoSkipAt',
+  'updatedAt',
+] as const satisfies ReadonlyArray<keyof Item>
+
+/** Снимок для «Отменить» после замены или удаления файла: прежние поля записи и прежний файл. */
+export type FileSnapshot = {
+  itemId: string
+  fields: Partial<Pick<Item, (typeof FILE_FIELDS)[number]>>
+  file?: StoredFile
+}
+
+function fileFieldsOf(item: Item): FileSnapshot['fields'] {
+  const out: Record<string, unknown> = {}
+  for (const k of FILE_FIELDS) out[k] = item[k]
+  return out as FileSnapshot['fields']
+}
+
+/** Распознанный текст относится к прежнему файлу: убирается вместе с ним (в т.ч. отметки распознавания). */
+const NO_OCR: Partial<Item> = {
+  ocrText: undefined,
+  ocrAt: undefined,
+  ocrVisionAt: undefined,
+  ocrClearedAt: undefined,
+  ocrAutoSkipAt: undefined,
+}
+
+/** Запись с файлом, которую можно менять; иначе бросает Error по-русски. Вызывать внутри транзакции. */
+async function editableFileItem(id: string): Promise<Item> {
+  const item = await db.items.get(id)
+  if (!item) throw new Error('Запись не найдена')
+  if (item.deletedAt !== undefined) throw new Error('Запись из старой корзины только для чтения')
+  if ((item.type !== 'file' && item.type !== 'image') || !item.fileId) throw new Error('У записи нет файла')
+  return item
+}
+
+/**
+ * Копия файла в памяти для «Отменить»: Blob удалённой из IndexedDB строки в WebKit (PWA на iPhone) может стать
+ * нечитаемым, тогда отмена потеряла бы файл. Читать ВНЕ транзакции (await не-Dexie промиса её закрывает).
+ */
+async function detachedFile(id: string): Promise<StoredFile | undefined> {
+  const item = await db.items.get(id)
+  if (!item?.fileId) return undefined
+  const file = await db.files.get(item.fileId)
+  if (!file) return undefined
+  const copy: StoredFile = { ...file, blob: new Blob([await file.blob.arrayBuffer()], { type: file.blob.type }) }
+  if (file.thumb) copy.thumb = new Blob([await file.thumb.arrayBuffer()], { type: file.thumb.type })
+  return copy
+}
+
+/** Файлы записи (по fileId и по itemId — на случай рассинхрона). Вызывать внутри транзакции. */
+async function filesOf(item: Item): Promise<StoredFile[]> {
+  const byItem = await db.files.where('itemId').equals(item.id).toArray()
+  const own = item.fileId && !byItem.some((f) => f.id === item.fileId) ? await db.files.get(item.fileId) : undefined
+  return own ? [...byItem, own] : byItem
+}
+
+/**
+ * Заменяет файл записи (Файл/Изображение). Тип пересчитывается по новому файлу (картинка ↔ файл), распознанный текст
+ * прежнего файла убирается (ocrAutoSkipAt = now: в ИИ новое вложение само не уходит), заголовок, категория, теги и связи
+ * остаются. Пределы — как у createItem (100 МБ).
+ * Возвращает снимок для отмены (restoreItemFile). Бросает Error по-русски.
+ */
+export async function replaceItemFile(id: string, file: File): Promise<FileSnapshot> {
+  if (file.size > MAX_FILE_SIZE) {
+    throw new Error(`Файл больше ${MAX_FILE_SIZE / 1024 / 1024} МБ — такой файл сохранить нельзя`)
+  }
+  const now = Date.now()
+  const wanted = detectFileType({ type: file.type, name: file.name })
+  const built = await buildStoredFile(file, id, wanted, now)
+  const copy = await detachedFile(id)
+  try {
+    return await db.transaction('rw', db.items, db.files, async () => {
+      const item = await editableFileItem(id)
+      const old = await filesOf(item)
+      const snapshot: FileSnapshot = { itemId: id, fields: fileFieldsOf(item) }
+      const primary = old.find((f) => f.id === item.fileId) ?? old[0]
+      if (primary) snapshot.file = copy && copy.id === primary.id ? copy : primary
+      await db.files.bulkDelete(old.map((f) => f.id))
+      await db.files.add(built.stored)
+      await db.items.update(id, {
+        ...NO_OCR,
+        // Новое вложение само в ИИ не уходит (замена — правка старой записи, не новая): «Распознать» — кнопкой.
+        ocrAutoSkipAt: now,
+        type: built.type,
+        fileId: built.stored.id,
+        fileName: built.stored.name,
+        fileSize: built.stored.size,
+        mimeType: built.stored.mimeType,
+        updatedAt: now,
+      })
+      return snapshot
+    })
+  } catch (e) {
+    throw readableError(e)
+  }
+}
+
+/**
+ * Убирает файл из записи: запись остаётся и становится «Текстом» (заметка к файлу — её содержимое). Пустой заголовок
+ * заменяется прежним именем файла, чтобы запись не стала «Без названия». Возвращает снимок для отмены.
+ */
+export async function removeItemFile(id: string): Promise<FileSnapshot> {
+  const copy = await detachedFile(id)
+  return db.transaction('rw', db.items, db.files, async () => {
+    const item = await editableFileItem(id)
+    const old = await filesOf(item)
+    const snapshot: FileSnapshot = { itemId: id, fields: fileFieldsOf(item) }
+    const primary = old.find((f) => f.id === item.fileId) ?? old[0]
+    if (primary) snapshot.file = copy && copy.id === primary.id ? copy : primary
+    await db.files.bulkDelete(old.map((f) => f.id))
+    const changes: Partial<Item> = {
+      ...NO_OCR,
+      type: 'text',
+      fileId: undefined,
+      fileName: undefined,
+      fileSize: undefined,
+      mimeType: undefined,
+      updatedAt: Date.now(),
+    }
+    if (!item.title.trim() && item.fileName?.trim()) changes.title = item.fileName.trim()
+    await db.items.update(id, changes)
+    return snapshot
+  })
+}
+
+/**
+ * Отмена замены или удаления файла: прежний файл и поля записи возвращаются как были, файл, положенный заменой,
+ * удаляется. updatedAt — текущий: поиск сверяет индекс по updatedAt и иначе не увидел бы прежнее имя файла.
+ * Заголовок возвращается, только если его поставило удаление файла (пользователь его с тех пор не правил).
+ * false — записи уже нет.
+ */
+export async function restoreItemFile(snapshot: FileSnapshot): Promise<boolean> {
+  try {
+    return await db.transaction('rw', db.items, db.files, async () => {
+      const item = await db.items.get(snapshot.itemId)
+      if (!item) return false
+      const current = await filesOf(item)
+      const drop = current.filter((f) => f.id !== snapshot.file?.id).map((f) => f.id)
+      if (drop.length) await db.files.bulkDelete(drop)
+      if (snapshot.file) await db.files.put(snapshot.file)
+      const changes: Record<string, unknown> = {}
+      for (const k of FILE_FIELDS) changes[k] = snapshot.fields[k]
+      changes.updatedAt = Date.now()
+      if (item.title !== (snapshot.fields.fileName ?? '').trim()) delete changes.title
+      await db.items.update(snapshot.itemId, changes as Partial<Item>)
+      return true
+    })
+  } catch (e) {
+    throw readableError(e)
+  }
 }
 
 // ───────────────────────── корзина ─────────────────────────
@@ -514,11 +687,16 @@ export async function purgeItems(ids: string | string[]): Promise<number> {
   })
 }
 
-/** Окончательно удаляет всё, что лежит в корзине. Возвращает число удалённых записей. */
+/**
+ * Окончательно удаляет всё, что лежит в корзине: status 'archive' (корзина с 0.2.5) и, на случай записи из старой
+ * копии, прежнюю корзину (deletedAt). Возвращает число удалённых записей.
+ */
 export async function emptyTrash(): Promise<number> {
-  return db.transaction('rw', db.items, db.files, db.positions, async () =>
-    purgeItems(await db.items.where('deletedAt').above(0).primaryKeys()),
-  )
+  return db.transaction('rw', db.items, db.files, db.positions, async () => {
+    const archived = await db.items.where('status').equals('archive').primaryKeys()
+    const legacy = await db.items.where('deletedAt').above(0).primaryKeys()
+    return purgeItems(unique([...archived, ...legacy]))
+  })
 }
 
 /**
@@ -529,15 +707,27 @@ export async function purgeExpired(days: number, now: number = Date.now()): Prom
   if (!Number.isFinite(days) || days <= 0) return 0
   const limit = now - days * DAY_MS
   if (!Number.isFinite(limit)) return 0
-  return db.transaction('rw', db.items, db.files, db.positions, async () =>
-    purgeItems(await db.items.where('deletedAt').between(0, limit, false, true).primaryKeys()),
-  )
+  return db.transaction('rw', db.items, db.files, db.positions, async () => {
+    const expired: string[] = []
+    for (const it of await db.items.where('status').equals('archive').toArray()) {
+      const at = it.archivedAt
+      if (typeof at === 'number' && Number.isFinite(at) && at > 0 && at <= now) {
+        if (at <= limit) expired.push(it.id)
+      } else {
+        // Отметки нет или она испорчена: срок пойдёт с этого момента, а не «задним числом».
+        await db.items.update(it.id, { archivedAt: now })
+      }
+    }
+    const legacy = await db.items.where('deletedAt').between(0, limit, false, true).primaryKeys()
+    return purgeItems(unique([...expired, ...legacy]))
+  })
 }
 
 // ───────────────────────── статусы ─────────────────────────
 
 /**
- * Меняет статус. В archive — запоминает prevStatus; при выходе из архива prevStatus сбрасывается.
+ * Меняет статус. В archive (корзина) — запоминает prevStatus и archivedAt (от него — автоочистка); при выходе
+ * оба сбрасываются.
  * В library — ставит processedAt, если запись пришла из inbox (или ещё ни разу не обрабатывалась).
  */
 export async function setStatus(ids: string | string[], status: ItemStatus): Promise<void> {
@@ -550,8 +740,10 @@ export async function setStatus(ids: string | string[], status: ItemStatus): Pro
       const changes: Partial<Item> = { status, updatedAt: now }
       if (status === 'archive') {
         changes.prevStatus = it.status as Exclude<ItemStatus, 'archive'>
+        changes.archivedAt = now
       } else {
         changes.prevStatus = undefined
+        changes.archivedAt = undefined
       }
       if (status === 'library' && (it.status === 'inbox' || it.processedAt === undefined)) {
         changes.processedAt = now
@@ -561,7 +753,7 @@ export async function setStatus(ids: string | string[], status: ItemStatus): Pro
   })
 }
 
-/** Возвращает из архива туда, откуда запись пришла (по умолчанию — в базу знаний). */
+/** Возвращает из корзины (archive) туда, откуда запись пришла (по умолчанию — в базу знаний). */
 export async function unarchive(ids: string | string[]): Promise<void> {
   const list = toIds(ids)
   await db.transaction('rw', db.items, async () => {
@@ -570,7 +762,7 @@ export async function unarchive(ids: string | string[]): Promise<void> {
     for (const it of items) {
       if (!it || it.status !== 'archive') continue
       const target = it.prevStatus || 'library'
-      const changes: Partial<Item> = { status: target, prevStatus: undefined, updatedAt: now }
+      const changes: Partial<Item> = { status: target, prevStatus: undefined, archivedAt: undefined, updatedAt: now }
       if (target === 'library' && it.processedAt === undefined) changes.processedAt = now
       await db.items.update(it.id, changes)
     }

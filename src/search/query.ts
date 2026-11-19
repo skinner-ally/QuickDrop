@@ -36,14 +36,14 @@ const TYPE_ALIASES = aliasMap<ItemType>([
   ]],
 ])
 
-type IsFlag = ItemStatus | 'favorite' | 'untagged' | 'trashed'
+type IsFlag = ItemStatus | 'favorite' | 'untagged'
 const IS_ALIASES = aliasMap<IsFlag>([
   ['favorite', ['fav', 'favs', 'favorite', 'favourite', 'star', 'starred', 'избранное', 'избранные']],
   ['inbox', ['inbox', 'new', 'входящие', 'новые']],
   ['library', ['library', 'lib', 'база', 'библиотека']],
-  ['archive', ['archive', 'archived', 'архив']],
+  // С 0.2.5 корзина — это бывший архив: оба набора слов означают одно и то же.
+  ['archive', ['archive', 'archived', 'архив', 'trash', 'trashed', 'deleted', 'bin', 'корзина', 'удаленные']],
   ['untagged', ['untagged', 'notags', 'без-тегов']],
-  ['trashed', ['trash', 'trashed', 'deleted', 'bin', 'корзина', 'удаленные']],
 ])
 
 const IDEA_ALIASES = aliasMap<IdeaStatus>([
@@ -142,7 +142,6 @@ export function parseQuery(raw: string, now: number = Date.now()): ParsedQuery {
   const ideaStatuses: IdeaStatus[] = []
   let favorite = false
   let untagged = false
-  let trashed = false
   let from: number | undefined
   let to: number | undefined
   let categoryName: string | undefined
@@ -224,7 +223,6 @@ export function parseQuery(raw: string, now: number = Date.now()): ParsedQuery {
         const flag = IS_ALIASES.get(key)
         if (flag === 'favorite') favorite = true
         else if (flag === 'untagged') untagged = true
-        else if (flag === 'trashed') trashed = true
         else if (flag) pushUnique(statuses, flag)
         if (flag) known++
       }
@@ -241,7 +239,6 @@ export function parseQuery(raw: string, now: number = Date.now()): ParsedQuery {
   if (favorite) filter.favorite = true
   if (untagged) filter.untagged = true
   if (ideaStatuses.length) filter.ideaStatuses = ideaStatuses
-  if (trashed) filter.trashed = true
   if (from !== undefined) filter.from = from
   if (to !== undefined) filter.to = to
 
