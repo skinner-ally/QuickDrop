@@ -46,7 +46,7 @@ const ID_RE = /^m:\d{15}-[0-9a-f]{8}$/
 const CORS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  'access-control-allow-headers': 'authorization, content-type',
+  'access-control-allow-headers': 'authorization, content-type, x-qd-token',
   'access-control-max-age': '86400',
 }
 
@@ -75,11 +75,46 @@ async function sameSecret(given: string, expected: string): Promise<boolean> {
 
 type Role = 'capture' | 'pull'
 
-/** Роль по заголовку Authorization: Bearer …; null — токена нет или он не подошёл. */
-async function roleOf(req: Request, env: MailboxEnv): Promise<Role | null> {
-  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get('authorization') ?? '')
-  if (!m) return null
-  const given = m[1]!
+/** Запасной заголовок для токена: iOS («Быстрые команды») может молча не отправлять Authorization. */
+export const TOKEN_HEADER = 'x-qd-token'
+
+/**
+ * Токен из запроса: заголовок Authorization: Bearer … или, если его нет, X-QD-Token (само значение токена, «Bearer »
+ * можно не писать). null — токена нет.
+ */
+function givenToken(req: Request): string | null {
+  const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.get('authorization') ?? '')
+  if (bearer) return bearer[1]!
+  const alt = /^(?:Bearer\s+)?(\S+)$/i.exec((req.headers.get(TOKEN_HEADER) ?? '').trim())
+  return alt ? alt[1]! : null
+}
+
+/**
+ * Токен для приёма записи БЕЗ заголовков: поле token в теле POST или (до text=/url=) в адресе GET. Нужен для
+ * «Быстрых команд» iOS, где заголовки не всегда доходят. Только для /v1/drop: чтение и удаление — всегда заголовком.
+ */
+async function dropBodyToken(req: Request): Promise<string | null> {
+  try {
+    if (req.method === 'GET') {
+      const raw = new URL(req.url).search.slice(1)
+      const m = /(^|&)(text|url)=/.exec(raw)
+      const t = new URLSearchParams(m ? raw.slice(0, m.index) : raw).get('token')
+      return t && /^\S+$/.test(t) ? t : null
+    }
+    if (req.method !== 'POST') return null
+    const text = await req.clone().text()
+    if (encoder.encode(text).length > DROP_MAX_BYTES) return null
+    const t = (JSON.parse(text) as { token?: unknown } | null)?.token
+    return typeof t === 'string' && /^\S+$/.test(t) ? t : null
+  } catch {
+    return null
+  }
+}
+
+/** Роль по токену (заголовок, а для /v1/drop ещё и поле token); null — токена нет или он не подошёл. */
+async function roleOf(req: Request, env: MailboxEnv, pathname: string): Promise<Role | null> {
+  const given = givenToken(req) ?? (pathname === '/v1/drop' ? await dropBodyToken(req) : null)
+  if (given === null) return null
   const pull = env.PULL_TOKEN
   const capture = env.CAPTURE_TOKEN
   // Оба сравнения выполняются всегда, чтобы время не выдавало, какой токен угадан.
@@ -147,6 +182,19 @@ export function messageFromQuery(search: string): Record<string, unknown> {
   return msg
 }
 
+/**
+ * Поправки для ввода с телефона: в «Быстрых командах» поле легко оказывается текстом вместо числа, а регистр и пробелы
+ * в kind случайны. Версия v не указана или «1» → 1; kind приводится к нижнему регистру без пробелов. Остальное — как есть:
+ * серьёзные ошибки (чужой kind, пустой текст, не тот адрес) по-прежнему отвергает parseExtensionMessage.
+ */
+export function lenientPhoneMessage(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value
+  const out: Record<string, unknown> = { ...(value as Record<string, unknown>) }
+  if (out.v === undefined || out.v === '1' || out.v === ' 1') out.v = 1
+  if (typeof out.kind === 'string') out.kind = out.kind.trim().toLowerCase()
+  return out
+}
+
 async function drop(req: Request, env: MailboxEnv, now: number): Promise<Response> {
   let value: unknown
   if (req.method === 'GET') {
@@ -155,7 +203,7 @@ async function drop(req: Request, env: MailboxEnv, now: number): Promise<Respons
   } else {
     const body = await readJson(req, DROP_MAX_BYTES)
     if ('error' in body) return body.error
-    value = body.value
+    value = lenientPhoneMessage(body.value)
   }
   // Та же проверка, что и в приложении: иначе телефон получил бы 200, а ПК потом выбросил бы запись как негодную.
   let msg: ReturnType<typeof parseExtensionMessage>
@@ -226,7 +274,7 @@ export async function handleRequest(req: Request, env: MailboxEnv, now: number =
   // Одинаковые токены стёрли бы разделение ролей: токен телефона получил бы права ПК.
   if (env.CAPTURE_TOKEN === env.PULL_TOKEN) return fail(503, 'Ящик настроен неверно: токены телефона и ПК совпадают')
 
-  const role = await roleOf(req, env)
+  const role = await roleOf(req, env, pathname)
   if (!role) return fail(401, 'Неверный токен')
 
   if (pathname === '/v1/ping' && req.method === 'GET') {

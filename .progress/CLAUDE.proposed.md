@@ -93,6 +93,9 @@ connectMailbox({ url, token, key }): Promise<{ url; key; keyCreated }>;  renewMa
 Конверт несёт `kid` — отпечаток открытого ключа ПК; `ping` отдаёт `keyId`; `drainMailbox` сверяет его со своим: не совпал — ошибка
 без удаления чего-либо, совпал — записи с другим `kid` убираются (остаток прежнего ключа). Worker проверяет запись тем же
 `parseExtensionMessage` (`lib/extensionMessage.ts`, без зависимостей; `extensionCapture.ts` реэкспортирует).
+Дополнительно (по итогам отладки на iPhone): токен принимается заголовком `Authorization: Bearer`, запасным `X-QD-Token`, а для
+`/v1/drop` ещё и полем `token` в теле POST или в адресе GET (iOS не всегда отправляет заголовки); запись принимается и через
+`GET /v1/drop?token=…&kind=…&text=…` (text/url — последним параметром); `lenientPhoneMessage` прощает `v` текстом.
 Протокол ящика: `GET /v1/ping`, `POST /v1/drop` (токен телефона, тело как у сообщения расширения: v=1, kind page|link|selection, url,
 title, text; ≤ 1 МБ), `GET /v1/pending?after=<id>` (порция 10), `DELETE /v1/pending/<id>`, `PUT /v1/pubkey` (токен ПК). Запись в ящике
 живёт 30 суток. Токены разные: токен телефона только кладёт.

@@ -113,7 +113,7 @@ describe('ящик: приём записи', () => {
 
   it.each([
     ['не объект', [1, 2]],
-    ['без версии', { kind: 'link', url: 'https://a.ru' }],
+    ['чужая версия', { v: 2, kind: 'link', url: 'https://a.ru' }],
     ['чужой kind', { v: 1, kind: 'image' }],
     // то, что приложение на ПК выбросило бы как негодное, ящик отвергает сразу: телефон должен узнать об ошибке
     ['страница без адреса', { v: 1, kind: 'page' }],
@@ -156,6 +156,134 @@ describe('ящик: приём записи', () => {
     expect(bad.status).toBe(400)
     const big = await phoneDrop(fetchTo(env), { v: 1, kind: 'selection', text: 'a'.repeat(DROP_MAX_BYTES + 10) })
     expect(big.status).toBe(413)
+  })
+})
+
+describe('ящик: токен в запасном заголовке X-QD-Token (iOS может не отправлять Authorization)', () => {
+  const withHeader = (name: string, value: string, method: string, path: string, body?: unknown) =>
+    new Request(`${URL_BASE}${path}`, {
+      method,
+      headers: { [name]: value, 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+
+  it('POST с токеном телефона в X-QD-Token (без «Bearer») принимается', async () => {
+    const { env } = await ready()
+    const res = await handleRequest(withHeader('x-qd-token', CAPTURE, 'POST', '/v1/drop', { v: 1, kind: 'selection', text: 'с iPhone' }), env)
+    expect(res.status).toBe(200)
+  })
+
+  it('«Bearer » перед токеном в X-QD-Token тоже допустим', async () => {
+    const { env } = await ready()
+    const res = await handleRequest(withHeader('X-QD-Token', `Bearer ${CAPTURE}`, 'GET', '/v1/drop?text=x'), env)
+    expect(res.status).toBe(200)
+  })
+
+  it('чужой токен или лишние символы — 401; роли те же: токен ПК не кладёт, токен телефона не читает', async () => {
+    const { env } = await ready()
+    expect((await handleRequest(withHeader('x-qd-token', 'z'.repeat(43), 'GET', '/v1/ping'), env)).status).toBe(401)
+    expect((await handleRequest(withHeader('x-qd-token', `${CAPTURE}x`, 'GET', '/v1/ping'), env)).status).toBe(401)
+    expect((await handleRequest(withHeader('x-qd-token', PULL, 'GET', '/v1/drop?text=x'), env)).status).toBe(403)
+    expect((await handleRequest(withHeader('x-qd-token', CAPTURE, 'GET', '/v1/pending'), env)).status).toBe(403)
+  })
+
+  it('верный Authorization приоритетнее ошибочного X-QD-Token', async () => {
+    const { env } = await ready()
+    const req = new Request(`${URL_BASE}/v1/ping`, { headers: { authorization: `Bearer ${CAPTURE}`, 'x-qd-token': 'garbage' } })
+    expect((await asJson(await handleRequest(req, env))).role).toBe('capture')
+  })
+
+  it('CORS разрешает запасной заголовок', async () => {
+    const res = await handleRequest(new Request(`${URL_BASE}/v1/pending`, { method: 'OPTIONS' }), makeEnv())
+    expect(res.headers.get('access-control-allow-headers')).toContain('x-qd-token')
+  })
+})
+
+describe('ящик: токен в теле запроса (без заголовков, для «Быстрых команд» iOS)', () => {
+  const post = (body: unknown, headers: Record<string, string> = {}) =>
+    new Request(`${URL_BASE}/v1/drop`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    })
+
+  it('POST без единого заголовка авторизации: токен в поле token — запись принята и токена в ней нет', async () => {
+    const { kv, env, pair } = await ready()
+    const res = await handleRequest(post({ v: 1, kind: 'selection', text: 'без заголовков', token: CAPTURE }), env)
+    expect(res.status).toBe(200)
+    const raw = [...kv.map.entries()].find(([k]) => k.startsWith(KEY_PREFIX))![1]
+    const plain = JSON.parse(new TextDecoder().decode(await openEnvelope(pair.privateKey, parseEnvelope(JSON.parse(raw))!)))
+    expect(plain).toEqual({ v: 1, kind: 'selection', text: 'без заголовков' }) // токен в ящик не попадает
+    expect(raw).not.toContain(CAPTURE)
+  })
+
+  it('неверный токен в теле — 401, запись не сохраняется', async () => {
+    const { kv, env } = await ready()
+    expect((await handleRequest(post({ v: 1, kind: 'selection', text: 'x', token: 'z'.repeat(43) }), env)).status).toBe(401)
+    expect((await handleRequest(post({ v: 1, kind: 'selection', text: 'x' }), env)).status).toBe(401)
+    expect([...kv.map.keys()].some((k) => k.startsWith(KEY_PREFIX))).toBe(false)
+  })
+
+  it('токен ПК в теле не даёт права класть записи (403), а токен телефона в теле ничего не читает', async () => {
+    const { env } = await ready()
+    expect((await handleRequest(post({ v: 1, kind: 'selection', text: 'x', token: PULL }), env)).status).toBe(403)
+    // чтение и удаление — только заголовком: токен в теле на /v1/pending не работает
+    const req = new Request(`${URL_BASE}/v1/pending`, { method: 'GET' })
+    expect((await handleRequest(req, env)).status).toBe(401)
+    const p = new Request(`${URL_BASE}/v1/pubkey`, { method: 'PUT', body: JSON.stringify({ pub: 'x', token: PULL }) })
+    expect((await handleRequest(p, env)).status).toBe(401)
+  })
+
+  it('заголовок приоритетнее поля token', async () => {
+    const { env } = await ready()
+    const res = await handleRequest(post({ v: 1, kind: 'selection', text: 'x', token: 'wrong' }, { 'x-qd-token': CAPTURE }), env)
+    expect(res.status).toBe(200)
+  })
+
+  it('GET: токен в адресе перед text=; токен внутри самого текста не считается', async () => {
+    const { env } = await ready()
+    expect((await handleRequest(new Request(`${URL_BASE}/v1/drop?token=${CAPTURE}&text=привет`), env)).status).toBe(200)
+    const sneaky = new Request(`${URL_BASE}/v1/drop?text=${encodeURIComponent('a&token=' + CAPTURE)}`)
+    expect((await handleRequest(sneaky, env)).status).toBe(401)
+  })
+
+  it('токен в адресе не попадает в запись', async () => {
+    const { kv, env, pair } = await ready()
+    await handleRequest(new Request(`${URL_BASE}/v1/drop?token=${CAPTURE}&text=ok`), env)
+    const raw = [...kv.map.entries()].find(([k]) => k.startsWith(KEY_PREFIX))![1]
+    const plain = JSON.parse(new TextDecoder().decode(await openEnvelope(pair.privateKey, parseEnvelope(JSON.parse(raw))!)))
+    expect(plain).toEqual({ v: 1, kind: 'selection', text: 'ok' })
+  })
+})
+
+describe('ящик: терпимость к типичным ошибкам «Быстрых команд»', () => {
+  const post = (body: unknown) =>
+    new Request(`${URL_BASE}/v1/drop`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-qd-token': CAPTURE },
+      body: JSON.stringify(body),
+    })
+
+  it('v текстом «1» (поле вместо числа) принимается', async () => {
+    const { kv, env, pair } = await ready()
+    const res = await handleRequest(post({ v: '1', kind: 'selection', text: 'v строкой' }), env)
+    expect(res.status).toBe(200)
+    const raw = [...kv.map.entries()].find(([k]) => k.startsWith(KEY_PREFIX))![1]
+    const plain = JSON.parse(new TextDecoder().decode(await openEnvelope(pair.privateKey, parseEnvelope(JSON.parse(raw))!)))
+    expect(plain).toEqual({ v: 1, kind: 'selection', text: 'v строкой' })
+  })
+
+  it('v не указана и kind с пробелами и заглавными — принимается', async () => {
+    const { env } = await ready()
+    expect((await handleRequest(post({ kind: ' Selection ', text: 'x' }), env)).status).toBe(200)
+  })
+
+  it('серьёзные ошибки по-прежнему отвергаются: чужая версия, чужой kind, пустой текст', async () => {
+    const { env } = await ready()
+    expect((await handleRequest(post({ v: '2', kind: 'selection', text: 'x' }), env)).status).toBe(400)
+    expect((await handleRequest(post({ v: 2, kind: 'selection', text: 'x' }), env)).status).toBe(400)
+    expect((await handleRequest(post({ v: '1', kind: 'image', text: 'x' }), env)).status).toBe(400)
+    expect((await handleRequest(post({ v: '1', kind: 'selection', text: '  ' }), env)).status).toBe(400)
   })
 })
 
